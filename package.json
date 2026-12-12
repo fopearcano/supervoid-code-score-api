@@ -1,0 +1,22 @@
+{
+  "name": "supervoid-code-score-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test",
+    "test:worker": "node scripts/smoke-local.mjs",
+    "db:local": "wrangler d1 migrations apply DB --local",
+    "dev": "wrangler dev --ip 127.0.0.1",
+    "build": "wrangler deploy --dry-run --outdir .wrangler/build",
+    "configure:production": "node scripts/configure-production.mjs",
+    "db:production": "wrangler d1 migrations apply DB --remote --config wrangler.production.json",
+    "deploy:production": "wrangler deploy --config wrangler.production.json"
+  },
+  "devDependencies": {
+    "wrangler": "4.173.1"
+  }
+}

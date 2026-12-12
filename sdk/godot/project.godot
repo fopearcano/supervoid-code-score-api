@@ -1,0 +1,10 @@
+; Minimal project for exercising the reusable addon with headless Godot.
+config_version=5
+
+[application]
+config/name="SUPERVOID Score SDK"
+config/version="1.0.0"
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"

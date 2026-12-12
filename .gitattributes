@@ -1,0 +1,6 @@
+* text=auto
+*.mjs text eol=lf
+*.json text eol=lf
+*.sql text eol=lf
+*.yml text eol=lf
+*.gd text eol=lf

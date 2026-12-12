@@ -1,0 +1,10 @@
+/node_modules/
+/.wrangler/
+/wrangler.production.json
+**/.godot/
+*.tmp
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
