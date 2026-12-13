@@ -39,7 +39,8 @@ async function sendBatch(destination, rows, request) {
         Prefer: 'resolution=ignore-duplicates,return=minimal',
       },
       body: JSON.stringify(rows),
-      redirect: 'error',
+      // Check the 3xx response ourselves to keep the key on the configured host.
+      redirect: 'manual',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch {

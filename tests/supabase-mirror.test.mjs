@@ -95,7 +95,7 @@ test('only accepted scores are mirrored with an insert-only idempotency key and 
   assert.equal(options.headers.apikey, env.SUPABASE_SECRET_KEY);
   assert.equal(options.headers.Authorization, undefined);
   assert.equal(options.headers.Prefer, 'resolution=ignore-duplicates,return=minimal');
-  assert.equal(options.redirect, 'error');
+  assert.equal(options.redirect, 'manual');
   assert.ok(options.signal instanceof AbortSignal);
   const [first, second] = JSON.parse(options.body);
   assert.deepEqual(first, {
@@ -108,7 +108,7 @@ test('only accepted scores are mirrored with an insert-only idempotency key and 
   assert.equal(delivered(unfinished), null);
 });
 
-test('HTTP and post-delivery D1 failures leave scores eligible for safe retries', async t => {
+test('redirects and HTTP or D1 failures leave scores eligible for safe retries', async t => {
   const { env, run, delivered } = fixture(t);
   const id = run(1);
   const errorSecret = env.SUPABASE_SECRET_KEY;
@@ -117,6 +117,9 @@ test('HTTP and post-delivery D1 failures leave scores eligible for safe retries'
   }), { message: 'Supabase mirror request failed.' });
   await assert.rejects(syncSupabaseMirror(env, async () => new Response(errorSecret, { status: 503 })),
     { message: 'Supabase mirror returned HTTP 503.' });
+  assert.equal(delivered(id), null);
+  await assert.rejects(syncSupabaseMirror(env, async () => Response.redirect('https://elsewhere.example/', 302)),
+    { message: 'Supabase mirror returned HTTP 302.' });
   assert.equal(delivered(id), null);
 
   const remote = new Set();
