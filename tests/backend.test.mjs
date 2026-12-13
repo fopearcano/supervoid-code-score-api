@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import worker from '../src/index.mjs';
@@ -10,8 +10,9 @@ const fixtureOrigin = 'https://score.test';
 function fixture(t) {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
-  for (const migration of ['0001_score_schema.sql', '0002_almost_c.sql']) {
-    sqlite.exec(readFileSync(new URL('../migrations/' + migration, import.meta.url), 'utf8'));
+  const directory = new URL('../migrations/', import.meta.url);
+  for (const migration of readdirSync(directory).filter(name => name.endsWith('.sql')).sort()) {
+    sqlite.exec(readFileSync(new URL(migration, directory), 'utf8'));
   }
   const env = {
     DB: {
@@ -157,7 +158,7 @@ test('server time, board limits and expiry reject implausible scores without con
   assert.equal((await finish(id, token, { score: 1000, duration_ms: 230000 })).status, 422);
   sqlite.prepare('UPDATE runs SET issued_at = issued_at - 250000 WHERE id = ?').run(id);
   assert.equal((await finish(id, token, { score: 1000, duration_ms: 1000 })).status, 422);
-  assert.equal((await finish(id, token, { score: 100000, duration_ms: 230000 })).status, 422);
+  assert.equal((await finish(id, token, { score: 180000, duration_ms: 230000 })).status, 422);
   assert.equal((await finish(id, token, { score: 1.4, duration_ms: 230000 })).status, 400);
   assert.equal((await finish(id, token, { score: 1000, duration_ms: 230000 })).status, 200);
 

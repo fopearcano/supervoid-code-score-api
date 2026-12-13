@@ -1,4 +1,5 @@
 import { allowedOrigin, hex, HttpError, reply, requestJson, scoreEvidence, sha256 } from './http.mjs';
+import { SUPABASE_MIRROR_CRON, syncSupabaseMirror } from './supabase-mirror.mjs';
 
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
 const UUID = '[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}';
@@ -197,6 +198,10 @@ function routeFor(path) {
 
 export default {
   async scheduled(controller, env) {
+    if (controller.cron === SUPABASE_MIRROR_CRON) {
+      await syncSupabaseMirror(env);
+      return;
+    }
     const cutoff = controller.scheduledTime - EXPIRED_TICKET_RETENTION_MS;
     await env.DB.prepare(
       'DELETE FROM runs WHERE id IN (SELECT id FROM runs WHERE submitted_at IS NULL AND expires_at < ? ' +

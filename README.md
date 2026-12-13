@@ -38,3 +38,5 @@ Start a ticket when ranked play begins. Finish only the matching ticket and subm
 ## Deploy
 
 The [Cloudflare and GitHub setup](docs/deployment.md) covers the production D1 database, deploy credential, migrations, and the first publish. Pushes to `main` verify and deploy once the production environment is configured.
+
+The [optional Supabase mirror](docs/supabase-mirror.md) keeps a second copy of accepted scores. Rankings and player identity are served by the Score API and D1. Score submissions can finish while the mirror retries after a connection problem.

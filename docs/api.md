@@ -55,7 +55,7 @@ Ranks are ordinal. Higher score wins, then lower active duration, earlier submis
 3. Call `POST /v1/runs/{run_id}/finish` with integer `score` and `duration_ms`. Optional `evidence` is a JSON object of up to 4,096 encoded bytes. The entire request body has an 8,192-byte limit. Send game metrics only in evidence.
 4. A 200 response contains `{"run_id":"…","accepted":true,"personal_best":true}`. An identical retry is safe, including after the ticket expires. Changing the accepted result returns 409. Hold the original result payload if retrying a request after a connection loss.
 
-ALMOST-C ranks finished levels and a completed ten-level campaign. Its level boards accept active durations of 210 to 2,100 seconds and tickets remain open for up to 90 minutes. Its overall board accepts active durations of 2,100 to 14,400 seconds and tickets remain open for up to eight hours. Level score ceilings are 100,000 and the overall ceiling is 800,000, each constrained to at most 400 points per active second.
+ALMOST-C ranks finished levels and a completed ten-level campaign. Its level boards accept active durations of 210 to 2,100 seconds and tickets remain open for up to 90 minutes. Its overall board accepts active durations of 2,100 to 14,400 seconds and tickets remain open for up to eight hours. Score ceilings and points-per-second bounds are set independently for each board from the bundled courses, soundtrack lengths, and RF combo progression. [ALMOST-C board rules](../migrations/0003_almost_c_score_bounds.sql)
 
 Each player can have up to 32 unexpired, unsubmitted tickets at a time. Unused tickets are eligible for cleanup seven days after expiration.
 

@@ -77,11 +77,14 @@ jobs:
         if: steps.revision.outputs.current == 'true'
       - name: Configure production binding
         if: steps.revision.outputs.current == 'true'
+        id: production_config
         run: npm run configure:production
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_D1_DATABASE_ID: ${{ vars.CLOUDFLARE_D1_DATABASE_ID }}
           CLOUDFLARE_ALLOWED_ORIGINS: ${{ vars.CLOUDFLARE_ALLOWED_ORIGINS }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
       - name: Apply D1 migrations
         if: steps.revision.outputs.current == 'true'
         run: npm run db:production
@@ -96,7 +99,10 @@ jobs:
           accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           packageManager: npm
           wranglerVersion: 4.173.1
-          command: deploy --config wrangler.production.json
+          command: deploy --config wrangler.production.json ${{ steps.production_config.outputs.deploy_args }}
+      - name: Remove deployment credentials from the runner
+        if: always() && steps.revision.outputs.current == 'true'
+        run: rm -f -- .wrangler/supabase-deploy-secrets.json
       - name: Verify published Worker and D1 catalog
         if: steps.revision.outputs.current == 'true'
         env:

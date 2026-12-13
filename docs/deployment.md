@@ -33,3 +33,5 @@ API credentials, player recovery keys, and deployment secrets belong outside sou
 Old deployments and schema are separate. Use backward-compatible migrations when updating an active Worker. Verify the Cloudflare dashboard and rerun the GitHub workflow after correcting a failed deployment. [D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/)
 
 The Worker’s daily scheduled job removes unused tickets one week after expiration. It keeps submitted runs and leaderboards.
+
+See the [Supabase mirror setup](supabase-mirror.md) to enable a second copy of accepted scores.
