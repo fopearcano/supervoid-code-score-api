@@ -120,3 +120,32 @@ test('late-level and campaign envelopes retain separate score, rate and clock li
   assert.equal((await finish(token, late, 8063326, 332267)).status, 200);
   assert.equal((await finish(token, overall, 31259275, 3060000)).status, 200);
 });
+
+test('shorter ALMOST-C runs accept the full clock and reject an early finish', async t => {
+  const { send, sqlite, start, finish, migrate } = fixture(t);
+  migrate();
+  sqlite.exec(`
+    INSERT INTO games (slug, display_name) VALUES ('another-game', 'Another game');
+    INSERT INTO boards SELECT 'another-game', slug, display_name, enabled, min_duration_ms,
+      max_duration_ms, ticket_ttl_ms, min_score, max_score, max_score_per_second
+      FROM boards WHERE game_slug = 'almost-c' AND slug = 'level-1';
+  `);
+  const boards = () => sqlite.prepare('SELECT * FROM boards ORDER BY game_slug, slug').all().map(row => ({ ...row }));
+  const before = boards();
+  sqlite.exec(migration('0005_almost_c_shorter_levels.sql'));
+  const seconds = [160, 168, 165, 174, 170, 178, 173, 180, 176, 180];
+  const clocks = new Map(seconds.map((value, index) => [`level-${index + 1}`, value * 1000]));
+  clocks.set('overall', seconds.reduce((sum, value) => sum + value, 0) * 1000);
+  assert.deepEqual(boards(), before.map(board => board.game_slug === 'almost-c'
+    ? { ...board, min_duration_ms: clocks.get(board.slug) }
+    : board));
+
+  const { json: { player_token: token } } = await send('/v1/players', { display_name: 'Race Clock Pilot' });
+  for (const [board, duration] of clocks) {
+    const ticket = await start(token, board, duration);
+    const short = await finish(token, ticket, 2000, duration - 1);
+    assert.equal(short.status, 422, board);
+    assert.equal(short.json.error.code, 'invalid_score');
+    assert.equal((await finish(token, ticket, 2000, duration)).status, 200, board);
+  }
+});
