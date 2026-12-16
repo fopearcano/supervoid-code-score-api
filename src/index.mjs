@@ -1,5 +1,6 @@
 import { allowedOrigin, hex, HttpError, reply, requestJson, scoreEvidence, sha256 } from './http.mjs';
 import { SUPABASE_MIRROR_CRON, syncSupabaseMirror } from './supabase-mirror.mjs';
+import { issueMultiplayerTicket } from './multiplayer.mjs';
 
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
 const UUID = '[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}';
@@ -188,6 +189,7 @@ function routeFor(path) {
   if (path === '/v1/games') return { method: 'GET', route: 'games' };
   if (path === '/v1/me') return { method: 'GET', route: 'me' };
   if (path === '/v1/players') return { method: 'POST', route: 'player' };
+  if (path === '/v1/multiplayer/tickets') return { method: 'POST', route: 'multiplayer' };
   if (path === '/v1/runs') return { method: 'POST', route: 'start' };
   const leaderboard = path.match(LEADERBOARD_ROUTE);
   if (leaderboard) return { method: 'GET', route: 'leaderboard', params: leaderboard.slice(1) };
@@ -243,6 +245,7 @@ export default {
       const player = await playerFor(request, env);
       await limit(env, 'player:' + player.id + ':' + route);
       if (route === 'me') return reply(origin, 200, { player });
+      if (route === 'multiplayer') return reply(origin, 201, await issueMultiplayerTicket(request, env, player));
       if (route === 'start') return reply(origin, 201, await startRun(request, env, player));
       return reply(origin, 200, await finishRun(request, env, player, params[0]));
     } catch (error) {

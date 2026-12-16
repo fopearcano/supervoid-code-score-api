@@ -35,3 +35,9 @@ Old deployments and schema are separate. Use backward-compatible migrations when
 The Worker’s daily scheduled job removes unused tickets one week after expiration. It keeps submitted runs and leaderboards.
 
 See the [Supabase mirror setup](supabase-mirror.md) to enable a second copy of accepted scores.
+
+## Multiplayer deployment
+
+The existing Worker hosts the PartySocket route. Wrangler applies the additive `multiplayer-v1` Worker migration, which creates the SQLite-backed `RaceRelay` Durable Object. This Durable Object is supported on the Workers Free plan. No additional D1 migration or ticket-signing secret is required. [PartyServer migration guide](https://docs.partykit.io/guides/migrate-to-partyserver/)
+
+Include the browser game's exact HTTPS origin in `CLOUDFLARE_ALLOWED_ORIGINS` before deployment. Ticket issuance and browser WebSocket upgrades validate this allowlist. Ticket-authenticated multiplayer upgrades also support ALMOST-C desktop and iOS custom-scheme WebView origins. The production configuration already includes the Android WebView origin. Run `npm run test:worker` to exercise local D1 and a real PartySocket client before deployment.

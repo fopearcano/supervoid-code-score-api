@@ -184,3 +184,38 @@ test('browser origins, body limits and the rate limiter protect request boundari
   delete env.RATE_LIMIT;
   assert.equal((await send('/v1/games')).status, 503);
 });
+
+test('multiplayer tickets reuse authenticated player identity and browser origin rules', async t => {
+  const { player, sqlite, send, env } = fixture(t);
+  const account = await player('Pilot Neon');
+  const path = '/v1/multiplayer/tickets';
+  const body = { difficulty: 'hard', color: 'white' };
+  const options = { method: 'POST', body, token: account.player_token, origin: requestOrigin };
+  assert.equal((await send(path, { ...options, token: undefined })).status, 401);
+  assert.equal((await send(path, { ...options, origin: 'https://other.invalid' })).status, 403);
+  assert.equal((await send(path, { ...options, origin: 'null' })).status, 403);
+  assert.equal((await send(path, { ...options, origin: 'almostc-pc://game' })).status, 403);
+  assert.equal((await send(path, { ...options, body: { ...body, color: 'blue' } })).status, 400);
+  assert.equal((await send(path, options)).status, 503);
+
+  const ticket = 'race_' + '1'.repeat(64);
+  const room = 'hard-01234567-89ab-4cde-8123-456789abcdef';
+  env.RaceRelay = {
+    getByName(queue) {
+      assert.equal(queue, 'queue-hard');
+      return { reserveRoom(difficulty, racer, color) {
+        assert.equal(difficulty, 'hard');
+        assert.deepEqual(racer, { id: account.player.id, name: account.player.display_name });
+        assert.equal(color, 'white');
+        return { ticket, room };
+      } };
+    },
+  };
+  const issued = await send(path, { ...options, body: { ...body, id: 'spoofed', name: 'Spoofed' } });
+  assert.equal(issued.status, 201);
+  assert.equal(issued.headers.get('access-control-allow-origin'), requestOrigin);
+  assert.equal(issued.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(issued.json, { ticket, room });
+  sqlite.prepare('UPDATE players SET disabled = 1 WHERE id = ?').run(account.player.id);
+  assert.equal((await send(path, options)).status, 401);
+});

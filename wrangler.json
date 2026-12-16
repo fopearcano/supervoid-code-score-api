@@ -1,7 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "supervoid-code-score-api",
-  "main": "src/index.mjs",
+  "main": "src/worker.mjs",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "preview_urls": false,
@@ -9,6 +9,10 @@
   "vars": {
     "ALLOWED_ORIGINS": "https://appassets.androidplatform.net,http://localhost:8000,http://127.0.0.1:8000"
   },
+  "durable_objects": {
+    "bindings": [{ "name": "RaceRelay", "class_name": "RaceRelay" }]
+  },
+  "migrations": [{ "tag": "multiplayer-v1", "new_sqlite_classes": ["RaceRelay"] }],
   "d1_databases": [
     {
       "binding": "DB",

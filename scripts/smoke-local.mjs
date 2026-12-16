@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import { randomBytes } from 'node:crypto';
+import { request as httpRequest } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import PartySocket from 'partysocket';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const cli = fileURLToPath(new URL('../node_modules/wrangler/bin/wrangler.js', import.meta.url));
@@ -18,6 +21,7 @@ const local = ['--local', '--persist-to', state];
 let worker;
 let workerExit;
 let workerLog = '';
+const sockets = [];
 
 function wrangler(args) {
   const result = spawnSync(process.execPath, [cli, ...args], { cwd: root, env, encoding: 'utf8' });
@@ -113,10 +117,134 @@ try {
   const level = (await request('/v1/games/smoke-test/leaderboards/level-1')).entries;
   assert.deepEqual(level.map(({ player_id, score }) => [player_id, score]), [[beta.player.id, 64]]);
   console.log('Local Worker and D1 passed the two-player ranking smoke test.');
+
+  const ticketPath = '/v1/multiplayer/tickets';
+  const options = { difficulty: 'easy', color: 'green' };
+  async function raceTicket(account, body = options) {
+    return request(ticketPath, { body, token: account.player_token, expect: 201,
+      origin: 'https://appassets.androidplatform.net' });
+  }
+  function connectRace({ room, ticket }) {
+    const socket = new PartySocket({ host: base, party: 'race-relay', room, query: { ticket }, startClosed: true, maxRetries: 0 });
+    const messages = [];
+    const peer = { socket, messages, closed: false };
+    socket.addEventListener('message', event => messages.push(JSON.parse(event.data)));
+    socket.addEventListener('close', () => { peer.closed = true; });
+    sockets.push(socket);
+    socket.reconnect();
+    return peer;
+  }
+  async function nextMessage(peer, filter) {
+    for (let tries = 0; tries < 240; tries++) {
+      const message = peer.messages.find(filter);
+      if (message) return message;
+      if (peer.closed) break;
+      await sleep(30);
+    }
+    throw new Error('Expected race message was not delivered: ' + JSON.stringify(peer.messages));
+  }
+
+  function upgradeStatus({ room, ticket }, origin) {
+    const url = new URL(`/parties/race-relay/${room}`, base);
+    if (ticket) url.searchParams.set('ticket', ticket);
+    return new Promise((resolveStatus, reject) => {
+      const attempt = httpRequest(url, { headers: { Origin: origin, Connection: 'Upgrade', Upgrade: 'websocket',
+        'Sec-WebSocket-Key': randomBytes(16).toString('base64'), 'Sec-WebSocket-Version': '13' } });
+      attempt.on('upgrade', (response, socket) => {
+        socket.destroy();
+        resolveStatus(response.statusCode);
+      });
+      attempt.on('response', response => {
+        response.resume();
+        resolveStatus(response.statusCode);
+      });
+      attempt.on('error', reject);
+      attempt.setTimeout(5000, () => attempt.destroy(new Error('WebSocket handshake timed out')));
+      attempt.end();
+    });
+  }
+  const tokenA = await raceTicket(alpha);
+  const tokenB = await raceTicket(beta);
+  assert.match(tokenA.ticket, /^race_[a-f0-9]{64}$/);
+  assert.equal(tokenA.room, tokenB.room);
+  assert.notEqual(tokenA.ticket, alpha.player_token);
+  assert.equal(await upgradeStatus(tokenA, 'https://unknown.invalid'), 403);
+  for (const origin of ['null', 'almostc-pc://game', 'almostc-game://localhost']) {
+    assert.equal(await upgradeStatus({ room: tokenA.room }, origin), 401);
+  }
+  assert.equal(await upgradeStatus({ room: tokenA.room, ticket: 'race_' + '0'.repeat(64) }, 'null'), 401);
+  const approvedNative = await raceTicket(alpha, { difficulty: 'medium', color: 'white' });
+  for (const origin of ['null', 'almostc-pc://game', 'almostc-game://localhost']) {
+    assert.equal(await upgradeStatus(approvedNative, origin), 101);
+  }
+  const one = connectRace(tokenA);
+  await nextMessage(one, message => message.type === 'lobby' && message.players.length === 1);
+  const two = connectRace(tokenB);
+  const lobby = await nextMessage(two, message => message.type === 'lobby' && message.players.length === 2);
+  assert.equal(lobby.selfId, beta.player.id);
+  assert.deepEqual(lobby.players.map(racer => racer.color), ['green', 'fuchsia']);
+  assert.ok(lobby.countdownAt > lobby.now);
+  const starts = await Promise.all([one, two].map(peer => nextMessage(peer, message => message.type === 'start')));
+  assert.equal(starts[0].seed, starts[1].seed);
+  assert.equal(starts[0].startAt, starts[1].startAt);
+  assert.ok(starts[0].startAt - starts[0].now >= 3000);
+  assert.equal(starts[0].players[1].name, beta.player.display_name);
+  assert.ok(!JSON.stringify(starts).includes(tokenA.ticket));
+
+  const stranger = await request('/v1/players', { body: { display_name: 'Smoke Gamma' }, expect: 201 });
+  const otherRoom = await raceTicket(stranger);
+  assert.notEqual(otherRoom.room, tokenA.room);
+  const otherDifficulty = await raceTicket(beta, { difficulty: 'hard', color: 'cyan' });
+  assert.match(otherDifficulty.room, /^hard-/);
+  await sleep(Math.max(0, starts[0].startAt - Date.now()) + 30);
+  const ordinary = { type: 'state', level: 1, lap: 1, course: 10, x: -0.5, pace: 2, route: null,
+    status: 'running', protected: true, id: 'forged', name: 'forged' };
+  one.socket.send(JSON.stringify(ordinary));
+  for (let i = 0; i < 5; i++) one.socket.send(JSON.stringify({ ...ordinary, course: 11 + i }));
+  const relay = await nextMessage(two, message => message.type === 'state');
+  assert.equal(relay.player.id, alpha.player.id);
+  assert.equal(relay.player.name, alpha.player.display_name);
+  assert.equal(relay.player.course, 10);
+  assert.equal(relay.player.protected, true);
+  await sleep(80);
+  assert.equal(two.messages.filter(message => message.type === 'state').length, 1);
+
+  await sleep(60);
+  one.socket.send(JSON.stringify({ ...ordinary, protected: 'true' }));
+  await nextMessage(one, message => message.type === 'error');
+  two.socket.close();
+  await nextMessage(one, message => message.type === 'leave' && message.id === beta.player.id);
+  assert.ok(one.messages.filter(message => message.type === 'standings').every(message => message.standings.length === 0));
+  const reconnect = await raceTicket(beta);
+  assert.equal(reconnect.room, tokenB.room);
+  assert.notEqual(reconnect.ticket, tokenB.ticket);
+  const restored = connectRace(reconnect);
+  const restoredStart = await nextMessage(restored, message => message.type === 'start');
+  assert.equal(restoredStart.seed, starts[0].seed);
+
+  one.socket.send(JSON.stringify({ ...ordinary, level: 10, status: 'finished' }));
+  await nextMessage(restored, message => message.type === 'standings' && message.standings.length === 1);
+  restored.socket.send(JSON.stringify({ ...ordinary, level: 10, status: 'finished' }));
+  const podium = await nextMessage(one, message => message.type === 'standings' && message.standings.length === 2);
+  assert.deepEqual(podium.standings.map(({ id, place }) => [id, place]), [[alpha.player.id, 1], [beta.player.id, 2]]);
+  const queued = [alpha, beta, stranger];
+  for (const display_name of ['Smoke Delta', 'Smoke Epsilon', 'Smoke Zeta']) {
+    queued.push(await request('/v1/players', { body: { display_name }, expect: 201 }));
+  }
+  const invitations = await Promise.all(queued.map(account => raceTicket(account, { difficulty: 'hard', color: 'cyan' })));
+  const counts = new Map();
+  for (const invitation of invitations) counts.set(invitation.room, (counts.get(invitation.room) ?? 0) + 1);
+  assert.deepEqual([...counts.values()].sort(), [1, 5]);
+  const mainRoom = [...counts.entries()].find(([, size]) => size === 5)[0];
+  const peers = invitations.filter(invitation => invitation.room === mainRoom).map(connectRace);
+  const five = await nextMessage(peers[0], message => message.type === 'lobby' && message.players.length === 5);
+  assert.equal(new Set(five.players.map(racer => racer.color)).size, 5);
+  console.log('Local PartySocket race passed lobby, unique colors, synchronized start, relay, reconnect and finish checks.');
 } catch (error) {
   if (workerLog) console.error(workerLog);
   throw error;
 } finally {
+  for (const socket of sockets) socket.close();
   if (worker && worker.exitCode === null) worker.kill();
   if (workerExit) {
     await Promise.race([workerExit, sleep(3000, undefined, { ref: false })]).catch(() => {});

@@ -59,6 +59,32 @@ ALMOST-C ranks finished levels and a completed ten-level campaign. Its level boa
 
 Each player can have up to 32 unexpired, unsubmitted tickets at a time. Unused tickets are eligible for cleanup seven days after expiration.
 
+## ALMOST-C multiplayer
+
+Call `POST /v1/multiplayer/tickets` with the usual player bearer token and `{"difficulty":"medium","color":"green"}`. Difficulties are `easy`, `medium`, and `hard`. Colors are `green`, `fuchsia`, `cyan`, `amber`, and `white`. The server assigns a free color when the preferred color is taken.
+
+A successful 201 response contains `{ "ticket": "race_<opaque value>", "room": "medium-<id>" }`. Open the reservation within 25 seconds. The credential expires after 90 seconds and can only open its assigned room. Put this credential in the PartySocket query. Send the player bearer token only in the authenticated HTTP request.
+
+```js
+const socket = new PartySocket({
+  host: scoreApiOrigin,
+  party: 'race-relay',
+  room,
+  query: { ticket },
+});
+```
+
+The WebSocket route is `/parties/race-relay/{room}`. A race can contain two to five people. The room broadcasts updated `lobby` messages with `players`, `selfId`, `countdownAt`, and `now`. Each player has `id`, `name`, and `color`. Once enough players are connected, the room begins a short countdown. It sends `start` with the common `seed`, `startAt`, `players`, `selfId`, and `now` at least three seconds before starting. Times are epoch milliseconds.
+
+After `startAt`, send a `state` message with `level` (1–10), `lap` (1–64), `course` (0–1,000), `x` (−8–8), `pace` (0–16), `route` (`null`, `wide`, or `fast`), and `status` (`running`, `paused`, or `finished`). Optional `protected` must be a boolean. Send `finished` only at the end of Level 10. The server relays up to eight snapshots per second per connection as `{ "type": "state", "player": { "id": "…", "name": "…", "color": "…", "level": 1, "lap": 1, "course": 10.2, "x": 0.3, "pace": 2.1, "route": null, "status": "running", "protected": false } }`. The racer identity comes from the authenticated reservation.
+
+- `leave` contains the departed racer's `id`.
+- `standings` contains finish entries with `id`, `name`, `color`, `place`, and `finishedAt`.
+- `error` contains a `message`.
+- An optional client `{ "type": "ping" }` receives `{ "type": "pong", "now": 1797120000000 }` subject to the same packet interval.
+
+The lobby closes after two minutes if it cannot start. During a race, a racer who reconnects within 45 seconds keeps the same room and color. Request a fresh authenticated multiplayer ticket if the first credential expired. The server sends the same `start` data on reconnection. New entrants receive a different room once a match is locked. Live positions and finish order stay in multiplayer rooms. Submit ranked scores through `/v1/runs` as before.
+
 ## Rejections
 
 Errors use `{"error":{"code":"invalid_score","message":"This result is outside the scoring rules for the board."}}`.
