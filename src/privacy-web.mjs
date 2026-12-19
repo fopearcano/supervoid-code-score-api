@@ -38,11 +38,11 @@ const privacy = page('Privacy policy', `
 
   <h2>Play locally or online</h2>
   <p>You can play single-player offline. An online player account is optional and is used for online rankings and multiplayer. The score service is shared among SUPERVOID.CODE games, so a player key identifies the same online account wherever that service is used.</p>
-  <p>ALMOST-C is intended for teenagers aged 13 and older and adults. If you are under the age at which you can consent to the use of online services where you live, ask a parent or guardian before creating an account. If you are under 13, do not create an online account. A parent or guardian can contact us to request help with a young person's account or data.</p>
+  <p>ALMOST-C is intended for teenagers aged 13 and older and adults. Offline play does not require an online account or a birth date. Before online access, the game asks for a birth date to determine whether the player is eligible. The date is self-reported, processed on the device and discarded. The game retains only local age eligibility, safety-reminder status and, for an ineligible user, the time after which the age screen can be shown again. The birth date and the local age-screen result are not sent to the Score API. Online features are unavailable for users of unknown age and users under 13. Where local law requires additional consent for using online services, obtain that consent before creating an online account. A parent or guardian can contact us to request help with a young person's account or data.</p>
 
   <h2>Information the game handles</h2>
   <ul>
-    <li><strong>On your device.</strong> The game saves race progress, offline best scores, difficulty, audio and display settings, and soundtrack choices locally. Optional tilt and shake controls use motion sensor readings on the device to steer your proton and escape circular locks. Raw sensor readings are not uploaded. The Android save backup feature creates a file in a location you select; it contains local game settings and scores, not the online player key.</li>
+    <li><strong>On your device.</strong> The game saves race progress, offline best scores, difficulty, audio and display settings, and soundtrack choices locally. Optional tilt and shake controls use motion sensor readings on the device to steer your proton and escape circular locks. Raw sensor readings are not uploaded. The Android save backup feature creates a file in a location you select; it contains local game settings and scores, not the online player key or the age-screen result.</li>
     <li><strong>Online player profile.</strong> When you create a player account, we store your chosen or assigned display name, a randomly generated player ID, an account creation date and a hash of the private player key used to authenticate requests. The key is kept by the game on your device so you can sign in. The account does not require your real name, email or phone number. Older clients without recorded acceptance of the online rules use an assigned public name.</li>
     <li><strong>Ranked scores and runs.</strong> When using online scores, the service receives the game and level or board, player and run IDs, client version, race seed, timing and submitted score. The shared API also accepts optional validation evidence. Run ticket and submission data are used to validate results and maintain rankings. Pending online scores and account information may be saved on your device.</li>
     <li><strong>Online multiplayer.</strong> When you join a match, the relay uses your player ID, display name, proton color, difficulty, temporary connection tickets and race-room information. During a match it transfers your in-game position, speed, route, race progress and status, and provides finish standings to other participants.</li>
@@ -82,7 +82,7 @@ const terms = page('Terms of use', `
   <h1>ALMOST-C terms of use and online conduct</h1>
   <p class="muted">Developer: SUPERVOID.CODE · Supervoid Editions<br>Version 2026-12-19</p>
   <p>These terms apply to ALMOST-C and the shared SUPERVOID.CODE online score and multiplayer service. By accepting them in the game, you agree to follow these rules when using online features. You can play locally without creating an online account.</p>
-  <p>The game is intended for ages 13 and older. If local law requires a parent or guardian's consent for your use of online services, obtain that consent before creating an online account. Do not share personal contact information through your player name.</p>
+  <p>The game is intended for ages 13 and older. Offline gameplay remains available without signing in or providing a birth date. The game uses a device-local age screen before enabling online rankings and multiplayer. If local law requires consent for your use of online services, obtain that consent before creating an online account. Online opponents may be people you do not know. Do not share your real name, contact information or private player key; use the reporting and blocking controls if you encounter inappropriate conduct.</p>
 
   <h2>Player accounts and public names</h2>
   <p>Choose a nickname suitable for other players to see. Your name and ranked results can appear in public leaderboards, and your name and race information can appear to other multiplayer participants. Keep your private player key secure. You can use it to recover your account on another device. Do not share it or another player's key.</p>
@@ -108,7 +108,7 @@ const terms = page('Terms of use', `
 const deletion = page('Delete online account', `
   <h1>Delete your ALMOST-C online account</h1>
   <p>Developer: SUPERVOID.CODE</p>
-  <p>You can request account deletion here without reinstalling ALMOST-C. Enter the private player key for the account you want to delete. If you have the game, you can find your key under Score → Online scores → Show player key.</p>
+  <p>You can request account deletion here without reinstalling ALMOST-C. Enter the private player key for the account you want to delete. If you have the game, you can find your key under Score → Online scores → Show player key, or under Options → Privacy and account → Show key for account deletion.</p>
   <section class="warning" aria-labelledby="delete-impact">
     <h2 id="delete-impact">What deletion removes</h2>
     <ul>

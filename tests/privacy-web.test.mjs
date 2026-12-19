@@ -39,11 +39,15 @@ test('public policy and deletion pages load without credentials and use same-ori
   assert.match(policy, /href="\/almost-c\/delete-account"/);
   assert.match(policy, /href="\/almost-c\/terms"/);
   assert.match(policy, /report category and its review status/);
+  assert.match(policy, /birth date.*self-reported, processed on the device and discarded/s);
+  assert.match(policy, /birth date and the local age-screen result are not sent to the Score API/);
+  assert.match(policy, /Online features are unavailable for users of unknown age and users under 13/);
   const terms = await requestPage('/almost-c/terms').text();
   assert.match(terms, /ALMOST-C terms of use and online conduct/);
   assert.match(terms, /Version 2026-12-19/);
   assert.match(terms, /Prohibited content and conduct/);
   assert.match(terms, /Reporting, blocking and moderation/);
+  assert.match(terms, /device-local age screen before enabling online rankings and multiplayer/);
   assert.match(terms, /href="\/almost-c\/privacy"/);
   const deletion = await requestPage('/almost-c/delete-account').text();
   assert.match(deletion, /method="post"/);
