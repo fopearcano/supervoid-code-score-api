@@ -240,6 +240,23 @@ try {
   const five = await nextMessage(peers[0], message => message.type === 'lobby' && message.players.length === 5);
   assert.equal(new Set(five.players.map(racer => racer.color)).size, 5);
   console.log('Local PartySocket race passed lobby, unique colors, synchronized start, relay, reconnect and finish checks.');
+
+  const deletion = await request('/v1/me/delete', {
+    body: { confirm: 'DELETE' }, token: alpha.player_token, origin: base,
+  });
+  assert.equal(deletion.deleted, true);
+  await nextMessage(restored, message => message.type === 'leave' && message.id === alpha.player.id);
+  for (let tries = 0; !one.closed && tries < 40; tries++) await sleep(50);
+  assert.ok(one.closed, 'deleted player connection closed');
+  assert.equal(await upgradeStatus(tokenA, 'null'), 401);
+  assert.equal(await upgradeStatus(approvedNative, 'null'), 401);
+  const retryDeletion = await request('/v1/me/delete', { body: { confirm: 'DELETE' }, token: alpha.player_token });
+  assert.equal(retryDeletion.deleted, true);
+  await request('/v1/me', { token: alpha.player_token, expect: 401 });
+  const retained = (await request('/v1/games/smoke-test/leaderboards/overall')).entries;
+  assert.deepEqual(retained.map(row => row.player_id), [beta.player.id]);
+  assert.equal((await request('/v1/me', { token: beta.player_token })).player.id, beta.player.id);
+  console.log('Local account erasure passed D1, active race closure, other account preservation and idempotent retry checks.');
 } catch (error) {
   if (workerLog) console.error(workerLog);
   throw error;

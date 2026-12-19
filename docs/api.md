@@ -18,6 +18,16 @@ Create a player once with `POST /v1/players` and the body `{"display_name":"Neon
 
 Save the returned token to private player settings. Send it as `Authorization: Bearer <player_token>` on authenticated requests. `GET /v1/me` validates an existing token and returns `{"player":{"id":"…","display_name":"…"}}`. Importing the same token into another device or SUPERVOID.CODE game restores the same identity. Treat it as a password. The API stores a SHA-256 token digest and cannot return a lost token. The player ID and display name are public in rankings.
 
+## Account deletion
+
+ALMOST-C provides public resources at `GET /almost-c/privacy` and `GET /almost-c/delete-account` on the Worker origin. The deletion form is available outside the app and authenticates using the same private player key.
+
+`POST /v1/me/delete` requires `Authorization: Bearer <player_token>` and the JSON body `{"confirm":"DELETE"}`. The online identity is shared across SUPERVOID.CODE games, so this permanently erases the entire online account, all ranked runs, tickets and best scores, plus configured mirror rows and tracked active multiplayer sessions. Local offline saves are separate.
+
+A successful 200 response is `{"deleted":true}`. An interrupted request can safely be retried with the same key. The server disables the account and removes its D1 score data immediately after accepting the deletion. If an erasure service is temporarily unavailable, it returns 503 with error code `deletion_pending` and `Retry-After: 60`. Pending requests retry automatically on scheduled invocations. Once deletion completes, a digest-only receipt remains usable for seven days to acknowledge a lost success response, then the scheduler removes it. No account data is returned by a receipt.
+
+The Supabase mirror keeps a hashed player-ID erasure guard to prevent previously queued or in-flight writes from recreating deleted results. The hash does not store the original ID, nickname or score. Deletion of a disabled account remains available to the holder of its private player key.
+
 ## Games and leaderboards
 
 | Request | Successful response |

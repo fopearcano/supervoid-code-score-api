@@ -5,6 +5,7 @@ import { chooseColor, MAX_PLAYERS, parseRaceMessage, publicPlayer, RACE_ROOM, TI
 const ROOM_STATE = 'race';
 const OPEN_ROOM = 'open-room';
 const SESSION_PREFIX = 'matched:';
+const MEMBERSHIP_PREFIX = 'member-room:';
 const RESERVATION_MS = 25_000;
 const LOBBY_IDLE_MS = 120_000;
 const FILL_WINDOW_MS = 2200;
@@ -14,6 +15,7 @@ const MATCH_MS = 45 * 60_000;
 const FINISH_RETENTION_MS = 90_000;
 const RELAY_INTERVAL_MS = 125;
 const DIRECTORY_SWEEP_MS = 60 * 60_000;
+const DIRECTORY_SESSION_MS = MATCH_MS + LOBBY_IDLE_MS + FINISH_RETENTION_MS + TICKET_MS;
 
 function emptyRace(now) {
   return { members: [], openedAt: now, countdownAt: null, startAt: null, seed: null, endedAt: null };
@@ -21,6 +23,7 @@ function emptyRace(now) {
 
 const connected = state => state.members.filter(member => member.connectionId);
 const sessionKey = id => SESSION_PREFIX + id;
+const membershipPrefix = id => MEMBERSHIP_PREFIX + id + ':';
 
 function nextDeadline(state, now) {
   if (state.endedAt !== null) {
@@ -40,17 +43,45 @@ export class RaceRelay extends Server {
   static options = { hibernate: true };
   #lastRelayAt = new Map();
   #lastState = new Map();
+  #queueOperations = new Map();
 
   async reserveRoom(difficulty, player, color) {
     if (this.ctx.id.name !== 'queue-' + difficulty) return null;
+    return this.#withQueuePlayer(player.id, () => this.#reserveRoom(difficulty, player, color));
+  }
+
+  #withQueuePlayer(playerId, operation) {
+    // Deletion and reservation for one account must not interleave across RPC
+    // calls. Unrelated accounts can still use the same matchmaking queue.
+    const previous = this.#queueOperations.get(playerId) ?? Promise.resolve();
+    const current = previous.catch(() => {}).then(operation);
+    this.#queueOperations.set(playerId, current);
+    return current.finally(() => {
+      if (this.#queueOperations.get(playerId) === current) this.#queueOperations.delete(playerId);
+    });
+  }
+
+  async #reserveRoom(difficulty, player, color) {
+    const active = await this.env.DB.prepare('SELECT id FROM players WHERE id = ? AND disabled = 0')
+      .bind(player.id).first();
+    if (!active) return null;
     const { kv } = this.ctx.storage;
     const key = sessionKey(player.id);
     const previous = kv.get(key);
-    if (previous?.expiresAt > Date.now()) {
-      const existing = await this.env.RaceRelay.getByName(previous.room).reservePlayer(player, color, true);
-      if (existing) return existing;
+    if (previous) {
+      // Keep old room references until their normal expiration so the player
+      // can move on while finished standings remain visible to other racers.
+      // Legacy directory entries are also indexed the next time they are used.
+      await this.#rememberRoom(player.id, previous.room);
+      if (previous.expiresAt > Date.now()) {
+        const existing = await this.env.RaceRelay.getByName(previous.room).reservePlayer(player, color, true);
+        if (existing) {
+          kv.put(key, { room: previous.room, expiresAt: Date.now() + DIRECTORY_SESSION_MS });
+          return existing;
+        }
+      }
       if (kv.get(key)?.room === previous.room) kv.delete(key);
-    } else if (previous) kv.delete(key);
+    }
 
     for (let attempt = 0; attempt < 4; attempt++) {
       let room = kv.get(OPEN_ROOM);
@@ -58,15 +89,64 @@ export class RaceRelay extends Server {
         room = `${difficulty}-${crypto.randomUUID()}`;
         kv.put(OPEN_ROOM, room);
       }
+      // Record the room before the RPC. If the reply is lost after the room
+      // commits a player, account erasure still knows where to remove them.
+      await this.#rememberRoom(player.id, room);
       const reserved = await this.env.RaceRelay.getByName(room).reservePlayer(player, color, false);
       if (reserved) {
-        kv.put(key, { room, expiresAt: Date.now() + MATCH_MS + LOBBY_IDLE_MS });
-        if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + DIRECTORY_SWEEP_MS);
+        kv.put(key, { room, expiresAt: Date.now() + DIRECTORY_SESSION_MS });
         return reserved;
       }
       if (kv.get(OPEN_ROOM) === room) kv.delete(OPEN_ROOM);
     }
     return null;
+  }
+
+  async #rememberRoom(playerId, room) {
+    this.ctx.storage.kv.put(membershipPrefix(playerId) + room, Date.now() + DIRECTORY_SESSION_MS);
+    if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + DIRECTORY_SWEEP_MS);
+  }
+
+  async erasePlayerSessions(playerId) {
+    if (!this.ctx.id.name.startsWith('queue-')) return;
+    await this.#withQueuePlayer(playerId, async () => {
+      const { kv } = this.ctx.storage;
+      const key = sessionKey(playerId);
+      const session = kv.get(key);
+      const prefix = membershipPrefix(playerId);
+      const rooms = new Set([...kv.list({ prefix })].map(([key]) => key.slice(prefix.length)));
+      if (session) rooms.add(session.room);
+      for (const room of rooms) {
+        await this.env.RaceRelay.getByName(room).eraseRoomPlayer(playerId);
+        kv.delete(prefix + room);
+        if (session?.room === room) kv.delete(key);
+      }
+    });
+  }
+
+  async eraseRoomPlayer(playerId) {
+    if (!RACE_ROOM.test(this.ctx.id.name)) return;
+    const state = this.#read();
+    const member = state?.members.find(candidate => candidate.id === playerId);
+    this.#lastState.delete(playerId);
+    if (!member) return;
+    const now = Date.now();
+    state.members = state.members.filter(candidate => candidate.id !== playerId);
+    for (const connection of this.getConnections()) {
+      if (connection.state?.playerId === playerId) {
+        this.#lastRelayAt.delete(connection.id);
+        connection.setState(null);
+        connection.close(4401, 'Account unavailable');
+      }
+    }
+    this.#updateCountdown(state, now);
+    this.#finishIfDone(state, now);
+    await this.#save(state, now);
+    const current = this.#read();
+    if (!current) return;
+    this.#sendToRace(current, { type: 'leave', id: playerId });
+    if (current.startAt === null) this.#sendLobby(current, now);
+    else this.#sendToRace(current, { type: 'standings', standings: this.#standings(current) });
   }
 
   async reservePlayer(player, preferredColor, existingOnly) {
@@ -130,13 +210,15 @@ export class RaceRelay extends Server {
     if (replaced && replaced !== connection.id) {
       for (const other of this.getConnections()) if (other.id === replaced) other.close(4409, 'Connection replaced');
     }
-    if (state.startAt === null) this.#sendLobby(state, now);
+    const current = this.#read();
+    if (!current?.members.some(candidate => candidate.id === member.id && candidate.connectionId === connection.id)) return;
+    if (current.startAt === null) this.#sendLobby(current, now);
     else {
-      this.#sendStart(connection, state, now);
+      this.#sendStart(connection, current, now);
       for (const [id, player] of this.#lastState) {
         if (id !== member.id) this.#send(connection, { type: 'state', player });
       }
-      this.#send(connection, { type: 'standings', standings: this.#standings(state) });
+      this.#send(connection, { type: 'standings', standings: this.#standings(current) });
     }
   }
 
@@ -168,7 +250,8 @@ export class RaceRelay extends Server {
       member.finishedAt = now;
       this.#finishIfDone(state, now);
       await this.#save(state, now);
-      this.#sendToRace(state, { type: 'standings', standings: this.#standings(state) });
+      const current = this.#read();
+      if (current) this.#sendToRace(current, { type: 'standings', standings: this.#standings(current) });
     }
   }
 
@@ -186,22 +269,44 @@ export class RaceRelay extends Server {
     this.#updateCountdown(state, now);
     this.#finishIfDone(state, now);
     await this.#save(state, now);
-    this.#sendToRace(state, { type: 'leave', id: member.id });
-    if (state.startAt === null) this.#sendLobby(state, now);
+    const current = this.#read();
+    if (!current) return;
+    this.#sendToRace(current, { type: 'leave', id: member.id });
+    if (current.startAt === null) this.#sendLobby(current, now);
   }
 
   async onAlarm() {
     const now = Date.now();
     if (this.ctx.id.name.startsWith('queue-')) {
       const { kv } = this.ctx.storage;
-      const expired = [];
-      let pending = false;
       for (const [key, session] of kv.list({ prefix: SESSION_PREFIX })) {
-        if (session.expiresAt <= now) expired.push(key);
-        else pending = true;
+        if (session.expiresAt > now) continue;
+        const playerId = key.slice(SESSION_PREFIX.length);
+        await this.#withQueuePlayer(playerId, async () => {
+          const current = kv.get(key);
+          if (!current || current.expiresAt > now) return;
+          const roomKey = membershipPrefix(playerId) + current.room;
+          if (kv.get(roomKey) === undefined) await this.#rememberRoom(playerId, current.room);
+          kv.delete(key);
+        });
       }
-      for (const key of expired) kv.delete(key);
-      if (pending) await this.ctx.storage.setAlarm(now + DIRECTORY_SWEEP_MS);
+      // Membership references expire after the longest possible lobby/match
+      // lifetime. Erase any unexpected leftover room data before forgetting.
+      for (const [key, expiresAt] of kv.list({ prefix: MEMBERSHIP_PREFIX })) {
+        if (expiresAt > now) continue;
+        const [playerId, room] = key.slice(MEMBERSHIP_PREFIX.length).split(':');
+        try {
+          await this.#withQueuePlayer(playerId, async () => {
+            const current = kv.get(key);
+            if (current === undefined || current > now) return;
+            await this.env.RaceRelay.getByName(room).eraseRoomPlayer(playerId);
+            kv.delete(key);
+          });
+        } catch { /* Retry on the next scheduled sweep. */ }
+      }
+      if ([...kv.list({ prefix: SESSION_PREFIX })].length || [...kv.list({ prefix: MEMBERSHIP_PREFIX })].length) {
+        await this.ctx.storage.setAlarm(now + DIRECTORY_SWEEP_MS);
+      }
       return;
     }
     const state = this.#read();
@@ -221,7 +326,8 @@ export class RaceRelay extends Server {
         state.seed = crypto.getRandomValues(new Uint32Array(1))[0];
         state.countdownAt = null;
         await this.#save(state, now);
-        for (const connection of this.getConnections()) this.#sendStart(connection, state, now);
+        const current = this.#read();
+        if (current) for (const connection of this.getConnections()) this.#sendStart(connection, current, now);
         return;
       }
       this.#sendLobby(state, now);

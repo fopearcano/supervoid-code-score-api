@@ -25,7 +25,7 @@ function mirrorDestination(env) {
   if (!origin) {
     throw new Error('Supabase mirror URL must be a hosted Supabase project origin.');
   }
-  return { endpoint: new URL('/rest/v1/score_run_mirror?on_conflict=run_id', origin).href, key };
+  return { origin, endpoint: new URL('/rest/v1/score_run_mirror?on_conflict=run_id', origin).href, key };
 }
 
 async function sendBatch(destination, rows, request) {
@@ -59,7 +59,7 @@ export async function syncSupabaseMirror(env, request = fetch) {
     const { results: rows } = await env.DB.prepare(
       'SELECT r.id AS run_id, r.game_slug, r.board_slug, r.player_id, p.display_name, ' +
       'r.score, r.duration_ms, r.submitted_at FROM runs r JOIN players p ON p.id = r.player_id ' +
-      'WHERE r.submitted_at IS NOT NULL AND r.supabase_mirrored_at IS NULL ' +
+      'WHERE r.submitted_at IS NOT NULL AND r.supabase_mirrored_at IS NULL AND p.disabled = 0 ' +
       'ORDER BY r.submitted_at ASC, r.id ASC LIMIT ?'
     ).bind(BATCH_SIZE).all();
     if (rows.length === 0) return;
@@ -73,5 +73,29 @@ export async function syncSupabaseMirror(env, request = fetch) {
       `WHERE id IN (${placeholders}) AND submitted_at IS NOT NULL AND supabase_mirrored_at IS NULL`
     ).bind(Date.now(), ...ids).run();
     if (rows.length < BATCH_SIZE) return;
+  }
+}
+
+export async function deletePlayerMirror(env, playerId, request = fetch) {
+  const destination = mirrorDestination(env);
+  if (!destination) return;
+
+  // RPC and the insert trigger share a per-player guard-row lock. A stale
+  // mirror POST cannot recreate rows erased by the RPC, even after a timeout.
+  try {
+    const response = await request(new URL('/rest/v1/rpc/delete_score_player', destination.origin).href, {
+      method: 'POST',
+      headers: { apikey: destination.key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target_player_id: playerId }),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      if (response.body) await response.body.cancel().catch(() => {});
+      throw new Error();
+    }
+    if (await response.json() !== true) throw new Error();
+  } catch {
+    throw new Error('Supabase erasure request failed.');
   }
 }

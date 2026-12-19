@@ -24,6 +24,10 @@ npx wrangler d1 create supervoid-code-score
 
 During deployment GitHub generates a temporary Wrangler production configuration, applies outstanding D1 migrations, publishes the Worker, and reads `/v1/games` from the deployment URL. The workflow summary or verification log provides the API origin to configure in games. The Android WebView origin used by ALMOST-C is included in production. Add the exact origins of other browser-hosted games to the optional setting.
 
+## Account erasure deployment
+
+Before a Worker deployment that includes account deletion, apply the [Supabase account erasure migration](../supabase/migrations/20261219000000_account_deletion.sql) in each configured mirror's SQL Editor. D1 account-deletion migration 0006 is applied by the existing GitHub workflow. Verify the public privacy and deletion resources and the authenticated erasure path using a disposable account only.
+
 ## Operations
 
 Add new games and boards through new migrations. Keep previously applied migrations intact because D1 tracks them by filename. Do the same for board tuning so changes are prepared alongside the client release.
@@ -32,7 +36,7 @@ API credentials, player recovery keys, and deployment secrets belong outside sou
 
 Old deployments and schema are separate. Use backward-compatible migrations when updating an active Worker. Verify the Cloudflare dashboard and rerun the GitHub workflow after correcting a failed deployment. [D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/)
 
-The Worker’s daily scheduled job removes unused tickets one week after expiration. It keeps submitted runs and leaderboards.
+The Worker’s daily scheduled job removes unused tickets one week after expiration. It keeps submitted runs and leaderboards unless their owner requests account deletion. Scheduled invocations also retry pending erasures and expire completed deletion receipts.
 
 See the [Supabase mirror setup](supabase-mirror.md) to enable a second copy of accepted scores.
 

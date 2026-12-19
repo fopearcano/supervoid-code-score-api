@@ -1,4 +1,6 @@
 import { allowedOrigin, hex, HttpError, reply, requestJson, scoreEvidence, sha256 } from './http.mjs';
+import { deleteAccount, retryAccountDeletions } from './account-deletion.mjs';
+import { privacyPage } from './privacy-web.mjs';
 import { SUPABASE_MIRROR_CRON, syncSupabaseMirror } from './supabase-mirror.mjs';
 import { issueMultiplayerTicket } from './multiplayer.mjs';
 
@@ -125,10 +127,14 @@ async function startRun(request, env, player) {
   const created = await env.DB.prepare(
     'INSERT INTO runs (id, game_slug, board_slug, player_id, client_version, seed, issued_at, expires_at) ' +
     'SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM runs ' +
-    'WHERE player_id = ? AND submitted_at IS NULL AND expires_at >= ?) < ? RETURNING id'
+    'WHERE player_id = ? AND submitted_at IS NULL AND expires_at >= ?) < ? ' +
+    'AND EXISTS (SELECT 1 FROM players WHERE id = ? AND disabled = 0) RETURNING id'
   ).bind(run_id, game, board, player.id, client_version, seed, issued_at, expires_at,
-    player.id, issued_at, MAX_ACTIVE_RUNS).first();
-  if (!created) throw new HttpError(429, 'too_many_active_runs', 'Finish an active run or wait for its ticket to expire.');
+    player.id, issued_at, MAX_ACTIVE_RUNS, player.id).first();
+  if (!created) {
+    if (!await env.DB.prepare('SELECT id FROM players WHERE id = ? AND disabled = 0').bind(player.id).first()) throw UNAUTHORIZED();
+    throw new HttpError(429, 'too_many_active_runs', 'Finish an active run or wait for its ticket to expire.');
+  }
   return { run_id, seed, issued_at, expires_at };
 }
 
@@ -175,6 +181,7 @@ async function finishRun(request, env, player, id) {
     'SELECT 1 FROM best_scores s WHERE s.game_slug = runs.game_slug AND s.board_slug = runs.board_slug ' +
     'AND s.player_id = runs.player_id AND (s.score > ? OR (s.score = ? AND s.duration_ms <= ?))) ' +
     'WHERE id = ? AND player_id = ? AND submitted_at IS NULL ' +
+    'AND EXISTS (SELECT 1 FROM players WHERE id = runs.player_id AND disabled = 0) ' +
     'RETURNING submission_hash, personal_best'
   ).bind(now, score, duration_ms, evidenceJson, hash, score, score, duration_ms, id, player.id).first();
   const result = updated ?? await env.DB.prepare(
@@ -188,6 +195,7 @@ function routeFor(path) {
   if (path === '/health') return { method: 'GET', route: 'health' };
   if (path === '/v1/games') return { method: 'GET', route: 'games' };
   if (path === '/v1/me') return { method: 'GET', route: 'me' };
+  if (path === '/v1/me/delete') return { method: 'POST', route: 'delete' };
   if (path === '/v1/players') return { method: 'POST', route: 'player' };
   if (path === '/v1/multiplayer/tickets') return { method: 'POST', route: 'multiplayer' };
   if (path === '/v1/runs') return { method: 'POST', route: 'start' };
@@ -200,6 +208,7 @@ function routeFor(path) {
 
 export default {
   async scheduled(controller, env) {
+    await retryAccountDeletions(env, controller.scheduledTime);
     if (controller.cron === SUPABASE_MIRROR_CRON) {
       await syncSupabaseMirror(env);
       return;
@@ -214,8 +223,12 @@ export default {
   async fetch(request, env) {
     let origin = null;
     try {
-      origin = allowedOrigin(request, env.ALLOWED_ORIGINS);
-      const { pathname, searchParams } = new URL(request.url);
+      const page = privacyPage(request);
+      if (page) return page;
+      const { pathname, searchParams, origin: workerOrigin } = new URL(request.url);
+      // The public deletion page sends the bearer key to this exact origin.
+      origin = pathname === '/v1/me/delete' && request.headers.get('Origin') === workerOrigin
+        ? workerOrigin : allowedOrigin(request, env.ALLOWED_ORIGINS);
       const { method, route, params = [] } = routeFor(pathname);
       if (request.method === 'OPTIONS' && origin) {
         return reply(origin, 204, null, {
@@ -240,6 +253,8 @@ export default {
           return reply(origin, 200, await leaderboard(env, ...params, searchParams));
         case 'player':
           return reply(origin, 201, await newPlayer(request, env));
+        case 'delete':
+          return reply(origin, 200, await deleteAccount(request, env));
       }
 
       const player = await playerFor(request, env);

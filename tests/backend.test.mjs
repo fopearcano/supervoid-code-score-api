@@ -18,11 +18,23 @@ function fixture(t) {
     DB: {
       prepare(sql) {
         const handle = (...values) => ({
+          execute: () => sqlite.prepare(sql).run(...values),
           first: async () => sqlite.prepare(sql).get(...values) ?? null,
           run: async () => sqlite.prepare(sql).run(...values),
           all: async () => ({ results: sqlite.prepare(sql).all(...values) }),
         });
         return { ...handle(), bind: handle };
+      },
+      async batch(statements) {
+        sqlite.exec('BEGIN');
+        try {
+          const results = statements.map(statement => statement.execute());
+          sqlite.exec('COMMIT');
+          return results;
+        } catch (error) {
+          sqlite.exec('ROLLBACK');
+          throw error;
+        }
       },
     },
     RATE_LIMIT: { limit: async () => ({ success: true }) },
@@ -218,4 +230,95 @@ test('multiplayer tickets reuse authenticated player identity and browser origin
   assert.deepEqual(issued.json, { ticket, room });
   sqlite.prepare('UPDATE players SET disabled = 1 WHERE id = ?').run(account.player.id);
   assert.equal((await send(path, options)).status, 401);
+});
+
+test('authenticated deletion removes only the requested account and scores across games, with retries', async t => {
+  const { player, sqlite, send, start, finish, env } = fixture(t);
+  const a = await player('Delete Fixture');
+  const b = await player('Keep Fixture');
+  const trigger = '/v1/me/delete';
+  const options = { method: 'POST', token: a.player_token, body: { confirm: 'DELETE' }, origin: fixtureOrigin };
+  sqlite.exec("INSERT INTO games (slug, display_name) VALUES ('another-game', 'Another game');");
+  sqlite.exec("INSERT INTO boards SELECT 'another-game', slug, display_name, enabled, min_duration_ms, max_duration_ms, ticket_ttl_ms, min_score, max_score, max_score_per_second FROM boards WHERE slug = 'level-1';");
+  const pending = await start(a.player_token);
+  const localRun = await start(a.player_token, { waited: 250000 });
+  const otherGameRun = await start(a.player_token, { game: 'another-game', waited: 250000 });
+  const keepRun = await start(b.player_token, { waited: 250000 });
+  const score = { score: 1000, duration_ms: 240000 };
+  for (const run of [localRun, otherGameRun]) assert.equal((await finish(run, a.player_token, score)).status, 200);
+  assert.equal((await finish(keepRun, b.player_token, score)).status, 200);
+
+  assert.equal((await send(trigger, { ...options, token: null })).status, 401);
+  assert.equal((await send(trigger, { ...options, body: { confirm: 'yes' } })).status, 400);
+  assert.equal((await send(trigger, { ...options, origin: 'https://other.invalid' })).status, 403);
+  const rooms = [];
+  env.RaceRelay = { getByName(name) { return { erasePlayerSessions: async id => { rooms.push([name, id]); } }; } };
+  const pair = await Promise.all([send(trigger, options), send(trigger, options)]);
+  assert.ok(pair.every(response => response.status === 200 && response.json.deleted));
+  assert.equal((await send('/v1/me', { token: a.player_token })).status, 401);
+  assert.equal((await finish(pending, a.player_token, score)).status, 401);
+  assert.equal((await send('/v1/runs', { method: 'POST', token: a.player_token, body: {} })).status, 401);
+  assert.deepEqual(sqlite.prepare('SELECT id FROM players').all().map(row => row.id), [b.player.id]);
+  assert.deepEqual(sqlite.prepare('SELECT id FROM runs').all().map(row => row.id), [keepRun]);
+  assert.deepEqual(sqlite.prepare('SELECT player_id FROM best_scores').all().map(row => row.player_id), [b.player.id]);
+  assert.ok(rooms.length >= 3 && rooms.every(([, id]) => id === a.player.id));
+  const receipts = sqlite.prepare('SELECT * FROM account_deletion_receipts').all();
+  assert.equal(receipts.length, 1);
+  assert.match(receipts[0].token_hash, /^[a-f0-9]{64}$/);
+  assert.equal((await send(trigger, options)).json.deleted, true);
+  assert.equal((await send('/v1/me', { token: b.player_token })).status, 200);
+});
+
+test('deletion outages leave an erased/disabled local account and the scheduler finishes it', async t => {
+  const { player, sqlite, send, env, start } = fixture(t);
+  const account = await player('Pending Fixture');
+  await start(account.player_token);
+  const options = { method: 'POST', token: account.player_token, body: { confirm: 'DELETE' } };
+  env.RaceRelay = { getByName() { return { erasePlayerSessions: async () => { throw Error('unavailable'); } }; } };
+  let reply = await send('/v1/me/delete', options);
+  assert.equal(reply.status, 503);
+  assert.equal(reply.json.error.code, 'deletion_pending');
+  const pending = sqlite.prepare('SELECT * FROM players WHERE id = ?').get(account.player.id);
+  assert.equal(pending.disabled, 1);
+  assert.equal(pending.display_name, '');
+  assert.equal(sqlite.prepare('SELECT count(*) AS count FROM runs WHERE player_id = ?').get(account.player.id).count, 0);
+  assert.equal((await send('/v1/me', { token: account.player_token })).status, 401);
+  env.RaceRelay = { getByName() { return { erasePlayerSessions: async () => {} }; } };
+  await worker.scheduled({ cron: '30 3 * * *', scheduledTime: Date.now() }, env);
+  assert.equal(sqlite.prepare('SELECT count(*) AS count FROM players WHERE id = ?').get(account.player.id).count, 0);
+  assert.equal((await send('/v1/me/delete', options)).json.deleted, true);
+  sqlite.prepare('UPDATE account_deletion_receipts SET expires_at = 0').run();
+  await worker.scheduled({ cron: '30 3 * * *', scheduledTime: Date.now() }, env);
+  assert.equal(sqlite.prepare('SELECT count(*) AS count FROM account_deletion_receipts').get().count, 0);
+  assert.equal((await send('/v1/me/delete', options)).status, 401);
+});
+
+test('administratively disabled accounts can still be erased by their holder', async t => {
+  const { player, sqlite, send } = fixture(t);
+  const { player: p, player_token: token } = await player('Disabled Fixture');
+  sqlite.prepare('UPDATE players SET disabled = 1 WHERE id = ?').run(p.id);
+  assert.equal((await send('/v1/me/delete', { method: 'POST', token, body: { confirm: 'DELETE' } })).json.deleted, true);
+  assert.equal(sqlite.prepare('SELECT count(*) AS count FROM players WHERE id = ?').get(p.id).count, 0);
+});
+
+test('a ranked start authenticated before deletion cannot recreate a run after deletion', async t => {
+  const { player, sqlite, send, env } = fixture(t);
+  const a = await player('Concurrent Fixture');
+  const { promise: entered, resolve: enter } = Promise.withResolvers();
+  const { promise: release, resolve: resume } = Promise.withResolvers();
+  env.RATE_LIMIT = { async limit({ key }) {
+    if (key === 'player:' + a.player.id + ':start') {
+      enter();
+      await release;
+    }
+    return { success: true };
+  } };
+  const stale = send('/v1/runs', { method: 'POST', token: a.player_token,
+    body: { game: 'almost-c', board: 'level-1', client_version: '1.0' } });
+  await entered;
+  const deletion = await send('/v1/me/delete', { method: 'POST', token: a.player_token, body: { confirm: 'DELETE' } });
+  assert.equal(deletion.json.deleted, true);
+  resume();
+  assert.equal((await stale).status, 401);
+  assert.equal(sqlite.prepare('SELECT count(*) AS count FROM runs WHERE player_id = ?').get(a.player.id).count, 0);
 });

@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import worker from '../src/index.mjs';
 import {
-  SUPABASE_MIRROR_CRON, isSupabaseSecretKey, supabaseProjectOrigin, syncSupabaseMirror,
+  SUPABASE_MIRROR_CRON, deletePlayerMirror, isSupabaseSecretKey, supabaseProjectOrigin, syncSupabaseMirror,
 } from '../src/supabase-mirror.mjs';
 
 const playerId = 'c3e1a674-1b2b-402d-81c0-fc404064f076';
@@ -182,4 +182,27 @@ test('a backlog is sent in bounded batches and the next invocation resumes it', 
   await syncSupabaseMirror(env, request);
   assert.deepEqual(batches.at(-1), ids.slice(400));
   assert.ok(ids.every(id => delivered(id) >= submittedAt));
+});
+
+test('mirror erasure calls only the restricted RPC on the configured origin', async t => {
+  const { env } = fixture(t);
+  const calls = [];
+  await deletePlayerMirror({}, playerId, () => assert.fail('Unexpected outbound request'));
+  await deletePlayerMirror(env, playerId, async (url, options) => {
+    calls.push({ url, options });
+    return new Response('true', { status: 200 });
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, projectOrigin + '/rest/v1/rpc/delete_score_player');
+  assert.equal(calls[0].options.method, 'POST');
+  assert.equal(calls[0].options.headers.apikey, env.SUPABASE_SECRET_KEY);
+  assert.equal(calls[0].options.redirect, 'manual');
+  assert.deepEqual(JSON.parse(calls[0].options.body), { target_player_id: playerId });
+  for (const response of [
+    new Response('false', { status: 200 }),
+    new Response(env.SUPABASE_SECRET_KEY, { status: 503 }),
+    Response.redirect('https://elsewhere.example/', 302),
+  ]) {
+    await assert.rejects(deletePlayerMirror(env, playerId, async () => response), { message: 'Supabase erasure request failed.' });
+  }
 });
