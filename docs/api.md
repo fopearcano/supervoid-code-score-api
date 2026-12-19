@@ -4,25 +4,42 @@ The REST API accepts and returns JSON. Use HTTPS in release builds. The API stor
 
 ## Player identity
 
-Create a player once with `POST /v1/players` and the body `{"display_name":"Neon Pilot"}`. Names use 2–24 characters, with letters, marks, numbers, internal spaces, and simple punctuation. Display names may repeat.
+Present the Terms of Use at `GET /almost-c/terms` on the Worker origin and obtain explicit consent before creating a custom public nickname. Create a player once with `POST /v1/players` and the body `{"display_name":"Neon Pilot","terms_version":"2026-12-19"}`. Names use 2–24 characters, with Latin letters, marks, numbers, internal spaces, and simple punctuation. They may repeat. The service validates nicknames and rejects offensive or unsupported text. Legacy apps omitting `terms_version` receive a generated safe alias instead of a custom name.
 
 ```json
 {
   "player_token": "sv1_<secret>",
   "player": {
     "id": "435923aa-35d3-4f4a-aaff-37ae4a31522d",
-    "display_name": "Neon Pilot"
+    "display_name": "Neon Pilot",
+    "terms_version": "2026-12-19"
   }
 }
 ```
 
-Save the returned token to private player settings. Send it as `Authorization: Bearer <player_token>` on authenticated requests. `GET /v1/me` validates an existing token and returns `{"player":{"id":"…","display_name":"…"}}`. Importing the same token into another device or SUPERVOID.CODE game restores the same identity. Treat it as a password. The API stores a SHA-256 token digest and cannot return a lost token. The player ID and display name are public in rankings.
+Save the returned token to private player settings. Send it as `Authorization: Bearer <player_token>` on authenticated requests. `GET /v1/me` validates an existing token and returns `{"player":{"id":"…","display_name":"…","terms_version":"2026-12-19"}}`. If an existing account has not accepted the current terms, its `terms_version` is null (or a previous version) and its public nickname becomes a generated alias. Importing the same token into another device or SUPERVOID.CODE game restores the same identity. Treat it as a password. The API stores a SHA-256 token digest and cannot return a lost token. The player ID and moderated display name are public in rankings.
+
+After explicit acceptance in the client, send `POST /v1/me/terms` with `{"terms_version":"2026-12-19"}` and the player token. The current player profile is returned in a `player` object. An older approved name may return when it passes the filter, terms are current and no moderation restriction applies.
+
+## Reporting and blocking
+
+The current terms version must be accepted before authenticated reporting or blocking. Clients provide distinct Report and Block controls for public player names.
+
+| Request | Successful response |
+| --- | --- |
+| `POST /v1/moderation/reports`, body `{"player_id":"…","reason":"offensive_name"}` | `{"reported":true}` |
+| `GET /v1/me/blocks` | `{"blocked":[{"player_id":"…","display_name":"…"}]}` |
+| `POST /v1/me/blocks`, body `{"player_id":"…","blocked":true}` | `{"blocked":true}` (or false for unblocking) |
+
+Report reasons are `offensive_name`, `harassment`, `cheating` and `other`. Duplicate reports from the same reporter about the same target and category are idempotent. New reports are limited to five per account every 24 hours. An offensive-name report temporarily anonymizes the nickname pending owner review. Blocking filters signed-in rankings and match admission in both directions. The server persists any pending multiplayer cleanup; a 503 `moderation_pending` response means the action was recorded but needs cleanup confirmation.
+
+See the private operator instructions in [moderation.md](moderation.md). No public administration endpoint exists.
 
 ## Account deletion
 
 ALMOST-C provides public resources at `GET /almost-c/privacy` and `GET /almost-c/delete-account` on the Worker origin. The deletion form is available outside the app and authenticates using the same private player key.
 
-`POST /v1/me/delete` requires `Authorization: Bearer <player_token>` and the JSON body `{"confirm":"DELETE"}`. The online identity is shared across SUPERVOID.CODE games, so this permanently erases the entire online account, all ranked runs, tickets and best scores, plus configured mirror rows and tracked active multiplayer sessions. Local offline saves are separate.
+`POST /v1/me/delete` requires `Authorization: Bearer <player_token>` and the JSON body `{"confirm":"DELETE"}`. The online identity is shared across SUPERVOID.CODE games, so this permanently erases the entire online account, all ranked runs, tickets, best scores, associated reports and blocks, plus configured mirror rows and tracked active multiplayer sessions. Local offline saves are separate.
 
 A successful 200 response is `{"deleted":true}`. An interrupted request can safely be retried with the same key. The server disables the account and removes its D1 score data immediately after accepting the deletion. If an erasure service is temporarily unavailable, it returns 503 with error code `deletion_pending` and `Retry-After: 60`. Pending requests retry automatically on scheduled invocations. Once deletion completes, a digest-only receipt remains usable for seven days to acknowledge a lost success response, then the scheduler removes it. No account data is returned by a receipt.
 
@@ -56,7 +73,7 @@ The Supabase mirror keeps a hashed player-ID erasure guard to prevent previously
 }
 ```
 
-Ranks are ordinal. Higher score wins, then lower active duration, earlier submission, and player ID. Concurrent improvements can move entries between pages.
+Ranks are ordinal within the visible results. Higher score wins, then lower active duration, earlier submission, and player ID. Concurrent improvements can move entries between pages. Include the optional player bearer token to exclude blocked accounts in both directions. Anonymous results use moderated names and aliases.
 
 ## Record a run
 

@@ -3,6 +3,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import worker from '../src/index.mjs';
+import { TERMS_VERSION, safePlayerAlias, validatedDisplayName } from '../src/moderation.mjs';
+import { moderationReviewQueries } from '../scripts/moderate.mjs';
 
 const requestOrigin = 'https://appassets.androidplatform.net';
 const fixtureOrigin = 'https://score.test';
@@ -50,7 +52,7 @@ function fixture(t) {
     return { status: response.status, headers: response.headers, json: response.status === 204 ? null : await response.json() };
   }
   async function player(display_name) {
-    const reply = await send('/v1/players', { method: 'POST', body: { display_name } });
+    const reply = await send('/v1/players', { method: 'POST', body: { display_name, terms_version: TERMS_VERSION } });
     assert.equal(reply.status, 201);
     return reply.json;
   }
@@ -73,6 +75,8 @@ test('one identity signs in again and the database stores a token digest', async
   assert.match(player_token, /^sv1_[a-f0-9]{64}$/);
   const row = sqlite.prepare('SELECT * FROM players WHERE id = ?').get(expected.id);
   assert.equal(row.display_name, 'Chloé 27');
+  assert.equal(row.terms_version, TERMS_VERSION);
+  assert.ok(row.terms_accepted_at > 0);
   assert.match(row.token_hash, /^[a-f0-9]{64}$/);
   assert.notEqual(row.token_hash, player_token);
 
@@ -321,4 +325,139 @@ test('a ranked start authenticated before deletion cannot recreate a run after d
   resume();
   assert.equal((await stale).status, 401);
   assert.equal(sqlite.prepare('SELECT count(*) AS count FROM runs WHERE player_id = ?').get(a.player.id).count, 0);
+});
+
+test('terms adoption keeps old identities, uses safe aliases until consent and validates names', async t => {
+  const { player, sqlite, send, start, finish } = fixture(t);
+  const legacy = (await send('/v1/players', { method: 'POST', body: { display_name: 'Old Racer' } })).json;
+  assert.equal(legacy.player.terms_version, null);
+  assert.equal(legacy.player.display_name, safePlayerAlias(legacy.player.id));
+  assert.equal(sqlite.prepare('SELECT display_name FROM players WHERE id = ?').get(legacy.player.id).display_name, legacy.player.display_name);
+  sqlite.prepare('UPDATE players SET display_name = ? WHERE id = ?').run('Original Pilot', legacy.player.id);
+  const opts = { token: legacy.player_token, method: 'POST' };
+  const id = await start(legacy.player_token, { waited: 250000 });
+  assert.equal((await finish(id, legacy.player_token, { score: 1000, duration_ms: 240000 })).status, 200);
+  const scores = '/v1/games/almost-c/leaderboards/level-1';
+  assert.equal((await send(scores)).json.entries[0].display_name, safePlayerAlias(legacy.player.id));
+  assert.equal((await send('/v1/me', { token: legacy.player_token })).json.player.display_name, safePlayerAlias(legacy.player.id));
+  assert.equal((await send('/v1/me/terms', { ...opts, body: { terms_version: 'old' } })).status, 400);
+  const accepted = await send('/v1/me/terms', { ...opts, body: { terms_version: TERMS_VERSION } });
+  assert.deepEqual(accepted.json.player, { id: legacy.player.id, display_name: 'Original Pilot', terms_version: TERMS_VERSION });
+  assert.equal((await send(scores)).json.entries[0].display_name, 'Original Pilot');
+  assert.equal((await send(scores)).json.entries[0].score, 1000);
+  sqlite.prepare('UPDATE players SET display_name = ? WHERE id = ?').run('f.u.c.k', legacy.player.id);
+  assert.equal((await send(scores)).json.entries[0].display_name, safePlayerAlias(legacy.player.id));
+  for (const display_name of ['f.u.c.k', 'F4gg0t', 'https example', 'Administrator', 'bad@example.org', 'X\u202e', 'Adolf Hitler', 'nigg3r']) {
+    assert.equal((await send('/v1/players', { method: 'POST', body: { display_name, terms_version: TERMS_VERSION } })).status, 400, display_name);
+  }
+  assert.equal(validatedDisplayName('Chloé 27'), 'Chloé 27');
+  assert.equal(validatedDisplayName('Scunthorpe'), 'Scunthorpe');
+  assert.equal((await player('Cosmic Racer')).player.terms_version, TERMS_VERSION);
+});
+
+test('reports quarantine names temporarily, enforce terms and daily limits, and allow review dismissal', async t => {
+  const { player, sqlite, send, start, finish, env } = fixture(t);
+  const reporter = await player('First Pilot');
+  const target = await player('Second Pilot');
+  const others = await Promise.all(['Third Pilot', 'Fourth Pilot', 'Fifth Pilot', 'Sixth Pilot', 'Seventh Pilot'].map(player));
+  const legacy = (await send('/v1/players', { method: 'POST', body: { display_name: 'Old Racer' } })).json;
+  const requests = [];
+  env.RaceRelay = { getByName(name) { return { erasePlayerSessions: async id => { requests.push([name, id]); } }; } };
+  const sendReport = (actor, who, reason = 'offensive_name') => send('/v1/moderation/reports', {
+    method: 'POST', token: actor.player_token, body: { player_id: who.player.id, reason },
+  });
+  assert.equal((await sendReport(legacy, target)).status, 403);
+  assert.equal((await sendReport(reporter, reporter)).status, 400);
+  assert.equal((await sendReport(reporter, target, 'invalid')).status, 400);
+  const rank = await start(target.player_token, { waited: 250000 });
+  assert.equal((await finish(rank, target.player_token, { score: 500, duration_ms: 240000 })).status, 200);
+  const board = '/v1/games/almost-c/leaderboards/level-1';
+  assert.equal((await send(board)).json.entries[0].display_name, 'Second Pilot');
+  assert.deepEqual((await sendReport(reporter, target)).json, { reported: true });
+  assert.equal((await send(board)).json.entries[0].display_name, safePlayerAlias(target.player.id));
+  assert.equal((await send(board)).json.entries[0].score, 500);
+  assert.equal((await send('/v1/me', { token: target.player_token })).status, 200);
+  assert.deepEqual((await sendReport(reporter, target)).json, { reported: true });
+  assert.equal(requests.length, 3, 'duplicate reports must not repeatedly kick the same player');
+  assert.equal(sqlite.prepare('SELECT count(*) AS count FROM moderation_reports').get().count, 1);
+  for (const other of others.slice(0, 4)) assert.equal((await sendReport(reporter, other, 'cheating')).status, 200);
+  assert.equal((await sendReport(reporter, others[4])).status, 429);
+  assert.equal((await sendReport(reporter, target)).status, 200, 'a duplicate remains retryable after reaching the cap');
+  sqlite.prepare("UPDATE moderation_reports SET status = 'dismissed', reviewed_at = ? WHERE target_id = ?").run(Date.now(), target.player.id);
+  assert.equal((await send(board)).json.entries[0].display_name, 'Second Pilot');
+  sqlite.prepare('UPDATE players SET name_hidden = 1 WHERE id = ?').run(target.player.id);
+  assert.equal((await send(board)).json.entries[0].display_name, safePlayerAlias(target.player.id));
+});
+
+test('block relationships filter both players’ leaderboards, survive retry and are erased on account deletion', async t => {
+  const { player, sqlite, send, start, finish, env } = fixture(t);
+  const a = await player('Pilot Alpha');
+  const b = await player('Pilot Beta');
+  const board = '/v1/games/almost-c/leaderboards/level-1';
+  for (const account of [a, b]) {
+    const run = await start(account.player_token, { waited: 250000 });
+    assert.equal((await finish(run, account.player_token, { score: 500, duration_ms: 240000 })).status, 200);
+  }
+  const blocks = '/v1/me/blocks';
+  const opts = { token: a.player_token, method: 'POST', body: { player_id: b.player.id, blocked: true } };
+  env.RaceRelay = { getByName() { return { erasePlayerSessions: async () => { throw Error('unavailable'); } }; } };
+  const blocked = await send(blocks, opts);
+  assert.equal(blocked.status, 503);
+  assert.equal(blocked.json.error.code, 'moderation_pending');
+  assert.deepEqual((await send(blocks, { token: a.player_token })).json.blocked, [{ player_id: b.player.id, display_name: 'Pilot Beta' }]);
+  // The committed block is effective for rankings even during a relay outage.
+  for (const account of [a, b]) {
+    const rows = (await send(board, { token: account.player_token })).json.entries;
+    assert.deepEqual(rows.map(row => row.player_id), [account.player.id]);
+  }
+  assert.equal((await send(board)).json.entries.length, 2);
+  env.RaceRelay = { getByName() { return { erasePlayerSessions: async () => {} }; } };
+  assert.deepEqual((await send(blocks, opts)).json, { blocked: true });
+  assert.equal(sqlite.prepare('SELECT count(*) AS count FROM moderation_session_cleanup').get().count, 0);
+  assert.deepEqual((await send(blocks, { ...opts, body: { ...opts.body, blocked: false } })).json, { blocked: false });
+  assert.equal((await send(board, { token: b.player_token })).json.entries.length, 2);
+  await send('/v1/moderation/reports', { method: 'POST', token: a.player_token,
+    body: { player_id: b.player.id, reason: 'offensive_name' } });
+  await send(blocks, opts);
+  assert.equal((await send('/v1/me/delete', { method: 'POST', token: b.player_token, body: { confirm: 'DELETE' } })).json.deleted, true);
+  assert.equal(sqlite.prepare('SELECT count(*) AS count FROM moderation_reports').get().count, 0);
+  assert.equal(sqlite.prepare('SELECT count(*) AS count FROM player_blocks').get().count, 0);
+  assert.equal(sqlite.prepare('SELECT count(*) AS count FROM players').get().count, 1);
+  assert.equal((await send(board)).json.entries.length, 1);
+});
+
+test('owner-local review actions target only the specified pending report and queue relay cleanup', async t => {
+  const { player, sqlite, send, env } = fixture(t);
+  const a = await player('Owner Pilot');
+  const b = await player('Other Pilot');
+  const c = await player('Third Pilot');
+  for (const target of [b, c]) {
+    assert.equal((await send('/v1/moderation/reports', { method: 'POST', token: a.player_token,
+      body: { player_id: target.player.id, reason: 'offensive_name' } })).status, 200);
+  }
+  const reports = sqlite.prepare('SELECT * FROM moderation_reports ORDER BY target_id').all();
+  const hide = reports.find(row => row.target_id === b.player.id);
+  const dismiss = reports.find(row => row.target_id === c.player.id);
+  assert.throws(() => moderationReviewQueries('hide-name', hide.id + "'; DROP TABLE players;"), /exact pending report UUID/);
+  function review(action, id) {
+    sqlite.exec('BEGIN');
+    for (const { sql, params } of moderationReviewQueries(action, id)) {
+      sqlite.prepare(sql).all(...params);
+    }
+    sqlite.exec('COMMIT');
+  }
+  review('hide-name', hide.id);
+  review('dismiss', dismiss.id);
+  assert.equal(sqlite.prepare('SELECT name_hidden FROM players WHERE id = ?').get(b.player.id).name_hidden, 1);
+  assert.equal(sqlite.prepare('SELECT name_hidden FROM players WHERE id = ?').get(c.player.id).name_hidden, 0);
+  assert.equal((await send('/v1/me', { token: b.player_token })).json.player.display_name, safePlayerAlias(b.player.id));
+  assert.equal((await send('/v1/me', { token: c.player_token })).json.player.display_name, 'Third Pilot');
+  review('suspend', dismiss.id); // Already resolved, so no additional action.
+  assert.equal((await send('/v1/me', { token: c.player_token })).status, 200);
+  assert.deepEqual(sqlite.prepare('SELECT player_id FROM moderation_session_cleanup').all().map(row => row.player_id), [b.player.id]);
+  const rooms = [];
+  env.RaceRelay = { getByName() { return { erasePlayerSessions: async id => { rooms.push(id); } }; } };
+  await worker.scheduled({ cron: '30 3 * * *', scheduledTime: Date.now() }, env);
+  assert.deepEqual(rooms, Array(3).fill(b.player.id));
+  assert.equal(sqlite.prepare('SELECT count(*) AS count FROM moderation_session_cleanup').get().count, 0);
 });

@@ -1,9 +1,11 @@
 import { Server } from 'partyserver';
 import { hex, sha256 } from './http.mjs';
 import { chooseColor, MAX_PLAYERS, parseRaceMessage, publicPlayer, RACE_ROOM, TICKET, TICKET_MS } from './multiplayer.mjs';
+import { moderationProjection, TERMS_VERSION, visiblePlayerName } from './moderation.mjs';
 
 const ROOM_STATE = 'race';
 const OPEN_ROOM = 'open-room';
+const OPEN_ROOM_PREFIX = 'open-room:';
 const SESSION_PREFIX = 'matched:';
 const MEMBERSHIP_PREFIX = 'member-room:';
 const RESERVATION_MS = 25_000;
@@ -16,6 +18,7 @@ const FINISH_RETENTION_MS = 90_000;
 const RELAY_INTERVAL_MS = 125;
 const DIRECTORY_SWEEP_MS = 60 * 60_000;
 const DIRECTORY_SESSION_MS = MATCH_MS + LOBBY_IDLE_MS + FINISH_RETENTION_MS + TICKET_MS;
+const ROOM_ATTEMPTS = 8;
 
 function emptyRace(now) {
   return { members: [], openedAt: now, countdownAt: null, startAt: null, seed: null, endedAt: null };
@@ -24,6 +27,9 @@ function emptyRace(now) {
 const connected = state => state.members.filter(member => member.connectionId);
 const sessionKey = id => SESSION_PREFIX + id;
 const membershipPrefix = id => MEMBERSHIP_PREFIX + id + ':';
+const openRoomKey = room => OPEN_ROOM_PREFIX + room;
+const otherPlayers = (state, id) => state.members.filter(member => member.id !== id).map(member => member.id).sort();
+const samePlayers = (a, b) => a.length === b.length && a.every((id, index) => id === b[index]);
 
 function nextDeadline(state, now) {
   if (state.endedAt !== null) {
@@ -62,7 +68,8 @@ export class RaceRelay extends Server {
   }
 
   async #reserveRoom(difficulty, player, color) {
-    const active = await this.env.DB.prepare('SELECT id FROM players WHERE id = ? AND disabled = 0')
+    const active = await this.env.DB.prepare('SELECT id FROM players p WHERE p.id = ? AND p.disabled = 0 ' +
+      'AND NOT EXISTS (SELECT 1 FROM moderation_session_cleanup c WHERE c.player_id = p.id)')
       .bind(player.id).first();
     if (!active) return null;
     const { kv } = this.ctx.storage;
@@ -75,7 +82,7 @@ export class RaceRelay extends Server {
       await this.#rememberRoom(player.id, previous.room);
       if (previous.expiresAt > Date.now()) {
         const existing = await this.env.RaceRelay.getByName(previous.room).reservePlayer(player, color, true);
-        if (existing) {
+        if (existing?.ticket) {
           kv.put(key, { room: previous.room, expiresAt: Date.now() + DIRECTORY_SESSION_MS });
           return existing;
         }
@@ -83,23 +90,44 @@ export class RaceRelay extends Server {
       if (kv.get(key)?.room === previous.room) kv.delete(key);
     }
 
-    for (let attempt = 0; attempt < 4; attempt++) {
-      let room = kv.get(OPEN_ROOM);
+    const tried = new Set();
+    for (let attempt = 0; attempt < ROOM_ATTEMPTS; attempt++) {
+      // Do not discard a compatible open lobby for everyone else simply
+      // because this player has a block relationship with one of its members.
+      let room = attempt === ROOM_ATTEMPTS - 1 ? null : this.#openRooms(Date.now()).find(name => !tried.has(name));
       if (!room) {
         room = `${difficulty}-${crypto.randomUUID()}`;
-        kv.put(OPEN_ROOM, room);
+        kv.put(openRoomKey(room), Date.now() + LOBBY_IDLE_MS);
       }
+      tried.add(room);
       // Record the room before the RPC. If the reply is lost after the room
       // commits a player, account erasure still knows where to remove them.
       await this.#rememberRoom(player.id, room);
       const reserved = await this.env.RaceRelay.getByName(room).reservePlayer(player, color, false);
-      if (reserved) {
+      if (reserved?.ticket) {
         kv.put(key, { room, expiresAt: Date.now() + DIRECTORY_SESSION_MS });
         return reserved;
       }
-      if (kv.get(OPEN_ROOM) === room) kv.delete(OPEN_ROOM);
+      if (!reserved?.blocked) kv.delete(openRoomKey(room));
     }
     return null;
+  }
+
+  #openRooms(now) {
+    const { kv } = this.ctx.storage;
+    const legacy = kv.get(OPEN_ROOM);
+    if (legacy) {
+      // Older queue instances kept just one lobby pointer. Preserve it for
+      // unrelated players when upgrading the queue to multiple open rooms.
+      if (RACE_ROOM.test(legacy)) kv.put(openRoomKey(legacy), now + LOBBY_IDLE_MS);
+      kv.delete(OPEN_ROOM);
+    }
+    const available = [];
+    for (const [key, expiresAt] of kv.list({ prefix: OPEN_ROOM_PREFIX })) {
+      if (expiresAt > now) available.push([key.slice(OPEN_ROOM_PREFIX.length), expiresAt]);
+      else kv.delete(key);
+    }
+    return available.sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0])).map(([room]) => room);
   }
 
   async #rememberRoom(playerId, room) {
@@ -133,7 +161,7 @@ export class RaceRelay extends Server {
     const now = Date.now();
     state.members = state.members.filter(candidate => candidate.id !== playerId);
     for (const connection of this.getConnections()) {
-      if (connection.state?.playerId === playerId) {
+      if (connection.id === member.connectionId || connection.state?.playerId === playerId) {
         this.#lastRelayAt.delete(connection.id);
         connection.setState(null);
         connection.close(4401, 'Account unavailable');
@@ -154,17 +182,20 @@ export class RaceRelay extends Server {
     if (!RACE_ROOM.test(room)) return null;
     const ticket = 'race_' + hex(crypto.getRandomValues(new Uint8Array(32)));
     const hash = await sha256(ticket);
-    const now = Date.now();
-    const state = this.#read() ?? emptyRace(now);
+    const context = await this.#compatibleState(player.id, true);
+    if (!context?.player) return null;
+    const { state, now } = context;
     if (state.endedAt !== null || (state.startAt === null && now >= state.openedAt + LOBBY_IDLE_MS)) return null;
-    if (state.startAt === null) this.#pruneReservations(state, now);
     let member = state.members.find(candidate => candidate.id === player.id);
+    if (!member && (existingOnly || state.startAt !== null || state.members.length >= MAX_PLAYERS)) return null;
+    if (member && this.#isDeparted(state, member, now)) return null;
+    if (context.blocked) return { blocked: true };
     if (!member) {
-      if (existingOnly || state.startAt !== null || state.members.length >= MAX_PLAYERS) return null;
-      member = { ...player, color: chooseColor(preferredColor, state.members), connectionId: null,
+      member = { id: player.id, color: chooseColor(preferredColor, state.members), connectionId: null,
         disconnectedAt: null, departed: false, finishedAt: null };
       state.members.push(member);
-    } else if (this.#isDeparted(state, member, now)) return null;
+    }
+    this.#moderateName(member, context.player);
     member.ticketHash = hash;
     member.ticketExpiresAt = now + TICKET_MS;
     member.reservedUntil = now + RESERVATION_MS;
@@ -172,15 +203,51 @@ export class RaceRelay extends Server {
     return { ticket, room };
   }
 
+  #moderateName(member, player) {
+    member.name = visiblePlayerName(player);
+    member.nameModerationVersion = TERMS_VERSION;
+  }
+
+  async #compatibleState(playerId, allowNew = false) {
+    // D1 is consulted only on reservation/reconnection. The race's high-rate
+    // state stream stays in the room. Any await can interleave with another
+    // reservation, so only commit against a snapshot whose membership still
+    // matches the IDs we checked. This also preserves the five-player cap.
+    for (let attempt = 0; attempt < ROOM_ATTEMPTS; attempt++) {
+      const before = Date.now();
+      const snapshot = this.#read() ?? (allowNew ? emptyRace(before) : null);
+      if (!snapshot) return null;
+      if (snapshot.startAt === null) this.#pruneReservations(snapshot, before);
+      const ids = otherPlayers(snapshot, playerId);
+      const placeholders = ids.map(() => '?').join(',');
+      const blocked = ids.length ? `EXISTS(SELECT 1 FROM player_blocks b WHERE
+        (b.blocker_id = p.id AND b.blocked_id IN (${placeholders})) OR
+        (b.blocked_id = p.id AND b.blocker_id IN (${placeholders}))) OR
+        EXISTS(SELECT 1 FROM moderation_session_cleanup c WHERE c.player_id IN (${placeholders}))` : '0';
+      const player = await this.env.DB.prepare(
+        `SELECT ${moderationProjection('p')}, ${blocked} AS blocked FROM players p WHERE p.id = ? AND p.disabled = 0 ` +
+        'AND NOT EXISTS (SELECT 1 FROM moderation_session_cleanup c WHERE c.player_id = p.id)'
+      ).bind(...ids, ...ids, ...ids, playerId).first();
+      if (!player) return null;
+      const now = Date.now();
+      const state = this.#read() ?? (allowNew ? emptyRace(now) : null);
+      if (!state) return null;
+      if (state.startAt === null) this.#pruneReservations(state, now);
+      if (samePlayers(ids, otherPlayers(state, playerId))) return { state, now, player, blocked: Boolean(player.blocked) };
+    }
+    return null;
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
     const ticket = url.searchParams.get('ticket');
     if (!TICKET.test(ticket ?? '')) return this.#rejectTicket();
     const hash = await sha256(ticket);
-    const state = this.#read();
-    const now = Date.now();
-    const member = state?.members.find(candidate => candidate.ticketHash === hash);
-    if (!this.#canConnect(state, member, now)) return this.#rejectTicket();
+    const candidate = this.#read()?.members.find(member => member.ticketHash === hash);
+    if (!candidate) return this.#rejectTicket();
+    const context = await this.#compatibleState(candidate.id);
+    const member = context?.state.members.find(member => member.id === candidate.id && member.ticketHash === hash);
+    if (context?.blocked || !this.#canConnect(context?.state, member, context?.now)) return this.#rejectTicket();
 
     // PartyServer stores the connection URI with its hibernation attachment.
     url.search = '';
@@ -191,15 +258,17 @@ export class RaceRelay extends Server {
   }
 
   async onConnect(connection, { request }) {
-    const now = Date.now();
-    const state = this.#read();
+    const playerId = request.headers.get('X-Race-Player');
+    const context = await this.#compatibleState(playerId);
+    const { state, now, player, blocked } = context ?? {};
     const member = state?.members.find(candidate => candidate.id === request.headers.get('X-Race-Player') &&
       candidate.ticketHash === request.headers.get('X-Race-Ticket-Hash'));
-    if (!this.#canConnect(state, member, now)) {
+    if (blocked || !this.#canConnect(state, member, now)) {
       this.#send(connection, { type: 'error', message: 'This multiplayer ticket has expired.' });
       connection.close(4401, 'Ticket expired');
       return;
     }
+    this.#moderateName(member, player);
     const replaced = member.connectionId;
     member.connectionId = connection.id;
     member.disconnectedAt = null;
@@ -279,6 +348,7 @@ export class RaceRelay extends Server {
     const now = Date.now();
     if (this.ctx.id.name.startsWith('queue-')) {
       const { kv } = this.ctx.storage;
+      this.#openRooms(now);
       for (const [key, session] of kv.list({ prefix: SESSION_PREFIX })) {
         if (session.expiresAt > now) continue;
         const playerId = key.slice(SESSION_PREFIX.length);

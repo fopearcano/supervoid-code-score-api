@@ -3,6 +3,8 @@ import { deleteAccount, retryAccountDeletions } from './account-deletion.mjs';
 import { privacyPage } from './privacy-web.mjs';
 import { SUPABASE_MIRROR_CRON, syncSupabaseMirror } from './supabase-mirror.mjs';
 import { issueMultiplayerTicket } from './multiplayer.mjs';
+import { acceptTerms, listBlocks, moderationProjection, publicProfile, reportPlayer, requireTermsVersion,
+  retryModerationCleanup, safePlayerAlias, setBlock, TERMS_VERSION, validatedDisplayName, visiblePlayerName } from './moderation.mjs';
 
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
 const UUID = '[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}';
@@ -31,28 +33,32 @@ async function playerFor(request, env) {
   if (!token) throw UNAUTHORIZED();
   const tokenHash = await sha256(token);
   const player = await env.DB.prepare(
-    'SELECT id, display_name FROM players WHERE token_hash = ? AND disabled = 0'
+    `SELECT ${moderationProjection()} FROM players p WHERE p.token_hash = ? AND p.disabled = 0`
   ).bind(tokenHash).first();
   if (!player) throw UNAUTHORIZED();
-  return player;
-}
-
-function playerName(input) {
-  if (typeof input === 'string') {
-    const name = input.normalize('NFKC').trim().replace(/ +/g, ' ');
-    const length = Array.from(name).length;
-    if (length >= 2 && length <= 24 && /^[\p{L}\p{N}][\p{L}\p{M}\p{N} ._'-]*$/u.test(name)) return name;
-  }
-  throw new HttpError(400, 'invalid_display_name', 'Choose a name of 2–24 letters, numbers, spaces or simple punctuation.');
+  return publicProfile(player);
 }
 
 async function newPlayer(request, env) {
   const input = await requestJson(request);
-  const player = { id: crypto.randomUUID(), display_name: playerName(input.display_name) };
+  const id = crypto.randomUUID();
+  const termsAccepted = input.terms_version !== undefined;
+  if (termsAccepted) requireTermsVersion(input.terms_version);
+  const name = validatedDisplayName(input.display_name);
+  if (!name) {
+    throw new HttpError(400, 'invalid_display_name',
+      'Choose a respectful name of 2–24 Latin letters, numbers, spaces or simple punctuation. Avoid contact information, impersonation and offensive words.');
+  }
+  // An older installed client cannot present the current consent screen. It
+  // still gets a usable account and a generated alias, never a custom name.
+  const player = { id, display_name: termsAccepted ? name : safePlayerAlias(id),
+    terms_version: termsAccepted ? TERMS_VERSION : null };
   const player_token = 'sv1_' + hex(crypto.getRandomValues(new Uint8Array(32)));
+  const now = Date.now();
   await env.DB.prepare(
-    'INSERT INTO players (id, display_name, token_hash, created_at) VALUES (?, ?, ?, ?)'
-  ).bind(player.id, player.display_name, await sha256(player_token), Date.now()).run();
+    'INSERT INTO players (id, display_name, token_hash, created_at, terms_version, terms_accepted_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).bind(player.id, player.display_name, await sha256(player_token), now,
+    player.terms_version, termsAccepted ? now : null).run();
   return { player_token, player };
 }
 
@@ -93,23 +99,29 @@ function boundedQuery(query, name, fallback, min, max) {
   return parsed;
 }
 
-async function leaderboard(env, game, board, query) {
+async function leaderboard(env, game, board, query, viewer) {
   const size = boundedQuery(query, 'limit', 20, 1, 100);
   const offset = boundedQuery(query, 'offset', 0, 0, 10_000);
   await boardFor(env, game, board);
+  const blockVisibility = viewer ? 'AND NOT EXISTS (SELECT 1 FROM player_blocks b WHERE ' +
+    '(b.blocker_id = ? AND b.blocked_id = p.id) OR (b.blocked_id = ? AND b.blocker_id = p.id)) ' : '';
+  const bindings = viewer ? [game, board, viewer.id, viewer.id, size + 1, offset] : [game, board, size + 1, offset];
   const { results } = await env.DB.prepare(
-    'SELECT s.player_id, p.display_name, s.score, s.duration_ms, s.submitted_at ' +
+    `SELECT s.player_id, ${moderationProjection()}, s.score, s.duration_ms, s.submitted_at ` +
     'FROM best_scores s JOIN players p ON p.id = s.player_id ' +
-    'WHERE s.game_slug = ? AND s.board_slug = ? AND p.disabled = 0 ' +
+    'WHERE s.game_slug = ? AND s.board_slug = ? AND p.disabled = 0 ' + blockVisibility +
     'ORDER BY s.score DESC, s.duration_ms ASC, s.submitted_at ASC, s.player_id ASC LIMIT ? OFFSET ?'
-  ).bind(game, board, size + 1, offset).all();
+  ).bind(...bindings).all();
   return {
     game,
     board,
     limit: size,
     offset,
     next_offset: results.length > size && offset + size <= 10_000 ? offset + size : null,
-    entries: results.slice(0, size).map((entry, index) => ({ rank: offset + index + 1, ...entry })),
+    entries: results.slice(0, size).map((entry, index) => ({
+      rank: offset + index + 1, player_id: entry.player_id, display_name: visiblePlayerName(entry),
+      score: entry.score, duration_ms: entry.duration_ms, submitted_at: entry.submitted_at,
+    })),
   };
 }
 
@@ -196,6 +208,9 @@ function routeFor(path) {
   if (path === '/v1/games') return { method: 'GET', route: 'games' };
   if (path === '/v1/me') return { method: 'GET', route: 'me' };
   if (path === '/v1/me/delete') return { method: 'POST', route: 'delete' };
+  if (path === '/v1/me/terms') return { method: 'POST', route: 'terms' };
+  if (path === '/v1/me/blocks') return { method: ['GET', 'POST'], route: 'blocks' };
+  if (path === '/v1/moderation/reports') return { method: 'POST', route: 'report' };
   if (path === '/v1/players') return { method: 'POST', route: 'player' };
   if (path === '/v1/multiplayer/tickets') return { method: 'POST', route: 'multiplayer' };
   if (path === '/v1/runs') return { method: 'POST', route: 'start' };
@@ -209,6 +224,7 @@ function routeFor(path) {
 export default {
   async scheduled(controller, env) {
     await retryAccountDeletions(env, controller.scheduledTime);
+    await retryModerationCleanup(env);
     if (controller.cron === SUPABASE_MIRROR_CRON) {
       await syncSupabaseMirror(env);
       return;
@@ -230,15 +246,16 @@ export default {
       origin = pathname === '/v1/me/delete' && request.headers.get('Origin') === workerOrigin
         ? workerOrigin : allowedOrigin(request, env.ALLOWED_ORIGINS);
       const { method, route, params = [] } = routeFor(pathname);
+      const methods = Array.isArray(method) ? method : [method];
       if (request.method === 'OPTIONS' && origin) {
         return reply(origin, 204, null, {
-          'Access-Control-Allow-Methods': method + ', OPTIONS',
+          'Access-Control-Allow-Methods': methods.join(', ') + ', OPTIONS',
           'Access-Control-Allow-Headers': 'Authorization, Content-Type',
           'Access-Control-Max-Age': '600',
         });
       }
-      if (request.method !== method) {
-        throw new HttpError(405, 'method_not_allowed', 'Use ' + method + ' for this resource.', { Allow: method + ', OPTIONS' });
+      if (!methods.includes(request.method)) {
+        throw new HttpError(405, 'method_not_allowed', 'Use ' + methods.join(' or ') + ' for this resource.', { Allow: methods.join(', ') + ', OPTIONS' });
       }
 
       const ip = request.headers.get('CF-Connecting-IP') || 'local';
@@ -250,7 +267,8 @@ export default {
         case 'games':
           return reply(origin, 200, await gameCatalog(env));
         case 'leaderboard':
-          return reply(origin, 200, await leaderboard(env, ...params, searchParams));
+          return reply(origin, 200, await leaderboard(env, ...params, searchParams,
+            request.headers.has('Authorization') ? await playerFor(request, env) : null));
         case 'player':
           return reply(origin, 201, await newPlayer(request, env));
         case 'delete':
@@ -260,6 +278,11 @@ export default {
       const player = await playerFor(request, env);
       await limit(env, 'player:' + player.id + ':' + route);
       if (route === 'me') return reply(origin, 200, { player });
+      if (route === 'terms') return reply(origin, 200, await acceptTerms(request, env, player));
+      if (route === 'blocks') {
+        return reply(origin, 200, request.method === 'GET' ? await listBlocks(env, player) : await setBlock(request, env, player));
+      }
+      if (route === 'report') return reply(origin, 200, await reportPlayer(request, env, player));
       if (route === 'multiplayer') return reply(origin, 201, await issueMultiplayerTicket(request, env, player));
       if (route === 'start') return reply(origin, 201, await startRun(request, env, player));
       return reply(origin, 200, await finishRun(request, env, player, params[0]));

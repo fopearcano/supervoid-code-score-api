@@ -1,4 +1,5 @@
 import { HttpError, requestJson } from './http.mjs';
+import { TERMS_VERSION, visiblePlayerName } from './moderation.mjs';
 
 export const COLORS = Object.freeze(['green', 'fuchsia', 'cyan', 'amber', 'white']);
 const DIFFICULTIES = new Set(['easy', 'medium', 'hard']);
@@ -23,8 +24,10 @@ export async function issueMultiplayerTicket(request, env, player) {
   return result;
 }
 
-export function publicPlayer({ id, name, color }) {
-  return { id, name, color };
+export function publicPlayer({ id, name, color, nameModerationVersion }) {
+  // Rooms that were already stored before moderation shipped can contain an
+  // older unchecked name. Never expose it from a hibernated legacy room.
+  return { id, name: nameModerationVersion === TERMS_VERSION ? name : visiblePlayerName({ id }), color };
 }
 
 export function chooseColor(preferred, members) {

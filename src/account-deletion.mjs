@@ -22,7 +22,7 @@ async function beginDeletion(env, hash, now) {
       'WHERE token_hash = ? ON CONFLICT(player_id) DO NOTHING'
     ).bind(now, hash),
     env.DB.prepare(
-      "UPDATE players SET disabled = 1, display_name = '', created_at = 0 WHERE token_hash = ? AND " +
+      "UPDATE players SET disabled = 1, display_name = '', created_at = 0, terms_version = NULL, terms_accepted_at = NULL WHERE token_hash = ? AND " +
       'id IN (SELECT player_id FROM account_deletion_requests)'
     ).bind(hash),
     env.DB.prepare(
@@ -33,11 +33,25 @@ async function beginDeletion(env, hash, now) {
       'DELETE FROM runs WHERE player_id IN (SELECT p.id FROM players p JOIN account_deletion_requests r ' +
       'ON r.player_id = p.id WHERE p.token_hash = ?)'
     ).bind(hash),
+    env.DB.prepare(
+      'DELETE FROM moderation_reports WHERE reporter_id IN (SELECT p.id FROM players p JOIN account_deletion_requests r ' +
+      'ON r.player_id = p.id WHERE p.token_hash = ?) OR target_id IN (SELECT p.id FROM players p JOIN account_deletion_requests r ' +
+      'ON r.player_id = p.id WHERE p.token_hash = ?)'
+    ).bind(hash, hash),
+    env.DB.prepare(
+      'DELETE FROM player_blocks WHERE blocker_id IN (SELECT p.id FROM players p JOIN account_deletion_requests r ' +
+      'ON r.player_id = p.id WHERE p.token_hash = ?) OR blocked_id IN (SELECT p.id FROM players p JOIN account_deletion_requests r ' +
+      'ON r.player_id = p.id WHERE p.token_hash = ?)'
+    ).bind(hash, hash),
+    env.DB.prepare(
+      'DELETE FROM moderation_session_cleanup WHERE player_id IN (SELECT p.id FROM players p JOIN account_deletion_requests r ' +
+      'ON r.player_id = p.id WHERE p.token_hash = ?)'
+    ).bind(hash),
   ]);
   return pendingByToken(env, hash);
 }
 
-async function eraseRaceSessions(env, playerId) {
+export async function eraseRaceSessions(env, playerId) {
   if (!env.RaceRelay) return;
   await Promise.all(['easy', 'medium', 'hard'].map(difficulty =>
     env.RaceRelay.getByName('queue-' + difficulty).erasePlayerSessions(playerId)));

@@ -1,11 +1,13 @@
 const PRIVACY_PATH = '/almost-c/privacy';
 const DELETE_PATH = '/almost-c/delete-account';
+const TERMS_PATH = '/almost-c/terms';
 const CONTACT = 'supervoid.editions@gmail.com';
 
 const header = `<header class="top">
   <a class="brand" href="${PRIVACY_PATH}">ALMOST<span>-C</span></a>
-  <nav aria-label="Privacy navigation">
+  <nav aria-label="Account information navigation">
     <a href="${PRIVACY_PATH}">Privacy policy</a>
+    <a href="${TERMS_PATH}">Terms of use</a>
     <a href="${DELETE_PATH}">Delete account</a>
   </nav>
 </header>`;
@@ -36,20 +38,22 @@ const privacy = page('Privacy policy', `
 
   <h2>Play locally or online</h2>
   <p>You can play single-player offline. An online player account is optional and is used for online rankings and multiplayer. The score service is shared among SUPERVOID.CODE games, so a player key identifies the same online account wherever that service is used.</p>
+  <p>ALMOST-C is intended for teenagers aged 13 and older and adults. If you are under the age at which you can consent to the use of online services where you live, ask a parent or guardian before creating an account. If you are under 13, do not create an online account. A parent or guardian can contact us to request help with a young person's account or data.</p>
 
   <h2>Information the game handles</h2>
   <ul>
     <li><strong>On your device.</strong> The game saves race progress, offline best scores, difficulty, audio and display settings, and soundtrack choices locally. Optional tilt and shake controls use motion sensor readings on the device to steer your proton and escape circular locks. Raw sensor readings are not uploaded. The Android save backup feature creates a file in a location you select; it contains local game settings and scores, not the online player key.</li>
-    <li><strong>Online player profile.</strong> When you create a player account, we store your chosen display name, a randomly generated player ID, an account creation date and a hash of the private player key used to authenticate requests. The key is kept by the game on your device so you can sign in. The account does not require your real name, email or phone number.</li>
+    <li><strong>Online player profile.</strong> When you create a player account, we store your chosen or assigned display name, a randomly generated player ID, an account creation date and a hash of the private player key used to authenticate requests. The key is kept by the game on your device so you can sign in. The account does not require your real name, email or phone number. Older clients without recorded acceptance of the online rules use an assigned public name.</li>
     <li><strong>Ranked scores and runs.</strong> When using online scores, the service receives the game and level or board, player and run IDs, client version, race seed, timing and submitted score. The shared API also accepts optional validation evidence. Run ticket and submission data are used to validate results and maintain rankings. Pending online scores and account information may be saved on your device.</li>
     <li><strong>Online multiplayer.</strong> When you join a match, the relay uses your player ID, display name, proton color, difficulty, temporary connection tickets and race-room information. During a match it transfers your in-game position, speed, route, race progress and status, and provides finish standings to other participants.</li>
+    <li><strong>Online conduct and safety.</strong> We record the version and time of your acceptance of the online rules. We store the account IDs involved when you block another player or submit a report, the report category and its review status and timestamps, and any restrictions applied to a player name or account. Reports are available to the developer for moderation. A player you report is not shown your private player key or report details.</li>
     <li><strong>Technical request information.</strong> Connecting to the online service or these pages exposes basic network request information, such as your IP address, to the hosting provider. The API uses the connection IP address and player ID for rate limiting, service security and abuse prevention.</li>
     <li><strong>Support requests.</strong> If you contact us, we use the contact information and details you supply to respond and, where needed, verify your request.</li>
   </ul>
   <p>The game does not request access to your contacts, camera, microphone or precise location. The game's own code does not include advertising or analytics trackers. This policy does not cover the separate services or websites you use outside ALMOST-C.</p>
 
   <h2>Why we use this information</h2>
-  <p>We use the information needed to provide your requested features (saved progress, player accounts, ranking and multiplayer) and to operate and protect the online service, including authenticating players, validating scores, preventing misuse and resolving service problems. Where applicable, these activities are necessary to provide the requested service or support legitimate interests in service reliability and security.</p>
+  <p>We use the information needed to provide your requested features (saved progress, player accounts, ranking and multiplayer) and to operate and protect the online service, including authenticating players, validating scores, responding to reports, enforcing the <a href="${TERMS_PATH}">online rules</a>, preventing misuse and resolving service problems. Where applicable, these activities are necessary to provide the requested service or support legitimate interests in service reliability and security.</p>
 
   <h2>Who receives information</h2>
   <ul>
@@ -65,12 +69,40 @@ const privacy = page('Privacy policy', `
   <h2 id="retention">Retention and deletion</h2>
   <p>Local progress and settings remain on your device until you remove them or the app's local data. Exported save files remain in the location you chose. An online account and its accepted score records normally remain available while that account exists. Expired, unsubmitted run tickets are periodically removed after seven days. Multiplayer room cleanup is scheduled when the race ends or reaches its 45-minute match limit, and expired matchmaking directory entries are swept periodically.</p>
   <p>You can permanently delete your online player account and the associated server-side profile, scores, run records, mirrored results and multiplayer session data. This removes your online rankings across the shared SUPERVOID.CODE Score API, including any other games that use that same player account. It also invalidates your private player key. Local offline saves are separate and can remain on your device.</p>
+  <p>Online-terms acceptance is kept with the player account. Reports and block settings are linked to the accounts involved and are removed when either linked account is deleted. Block settings can also be removed from the game.</p>
   <p>If a service provider is temporarily unavailable when you request deletion, the account is made unavailable while deletion is completed. Retry using the same private key if the confirmation is interrupted. A minimal hashed reference to the deleted player ID is retained to keep delayed score mirror writes from restoring deleted data. A hashed deletion acknowledgment for retrying the same request is retained for seven days. Neither reference contains your display name or race scores. Provider-managed backups and network or security logs are subject to the relevant host's retention policies.</p>
   <p class="action-line"><a class="primary" href="${DELETE_PATH}">Delete online account and data</a></p>
 
   <h2>Your choices and contact information</h2>
   <p>You may play offline without creating an account, sign out of your profile or delete it. Signing out alone does not remove server records. To ask about the information held about you, request a correction, deletion or another applicable data protection right, contact SUPERVOID.CODE / Supervoid Editions at <a href="mailto:${CONTACT}">${CONTACT}</a>. We may need to verify that the request relates to your account. Do not send your private player key by email.</p>
   <p>Where applicable, you may also have rights to access, restrict, object to or receive a copy of your personal data and to lodge a complaint with a competent data protection authority. In Italy, this is the <a href="https://www.garanteprivacy.it/">Garante per la protezione dei dati personali</a>.</p>
+`);
+
+const terms = page('Terms of use', `
+  <h1>ALMOST-C terms of use and online conduct</h1>
+  <p class="muted">Developer: SUPERVOID.CODE · Supervoid Editions<br>Version 2026-12-19</p>
+  <p>These terms apply to ALMOST-C and the shared SUPERVOID.CODE online score and multiplayer service. By accepting them in the game, you agree to follow these rules when using online features. You can play locally without creating an online account.</p>
+  <p>The game is intended for ages 13 and older. If local law requires a parent or guardian's consent for your use of online services, obtain that consent before creating an online account. Do not share personal contact information through your player name.</p>
+
+  <h2>Player accounts and public names</h2>
+  <p>Choose a nickname suitable for other players to see. Your name and ranked results can appear in public leaderboards, and your name and race information can appear to other multiplayer participants. Keep your private player key secure. You can use it to recover your account on another device. Do not share it or another player's key.</p>
+  <p>Names must not contain personal contact details, impersonate another person or the developer, or advertise or link to unrelated services. Do not evade name checks using alternate spelling, unusual characters, or other obfuscation.</p>
+
+  <h2>Prohibited content and conduct</h2>
+  <ul>
+    <li>Harassment, bullying, threats, discrimination, hateful or dehumanising language, slurs, and abuse directed at other players.</li>
+    <li>Sexually explicit or exploitative content, content that endangers or exploits minors, violent threats, and illegal content.</li>
+    <li>Impersonation, disclosure of another person's personal information, fraud, spam, or promotion of harmful activities.</li>
+    <li>Cheating, falsifying scores, disrupting races, circumventing blocks or moderation, submitting malicious reports, or attempting to compromise the game or service.</li>
+  </ul>
+
+  <h2>Reporting, blocking and moderation</h2>
+  <p>Use Report in the online rankings or multiplayer interface to report objectionable names or player behaviour. Choose the appropriate reason and submit the report. Block a player to hide their leaderboard entries from your account and prevent future matchmaking with them. You can manage or remove your blocks in the game.</p>
+  <p>Names are checked for objectionable content and may be temporarily replaced with a safe generated name while a report is reviewed. The developer reviews reports and can hide or replace a player's public name, remove invalid results, or restrict or suspend online access when appropriate. Blocking or name moderation may end an affected online match to prevent further interaction. Repeated or serious violations can result in account restrictions. Contact <a href="mailto:${CONTACT}">${CONTACT}</a> to request a review or appeal a moderation decision. Do not include your private player key in email.</p>
+
+  <h2>Data and closing your account</h2>
+  <p>The <a href="${PRIVACY_PATH}">privacy policy</a> explains how player information, reports, blocks and account acceptance are handled. You can permanently delete your shared online account through the game's Online Scores menu or the <a href="${DELETE_PATH}">online deletion page</a>. Local offline progress is separate.</p>
+  <p>The online service may be updated to fix defects, improve gameplay or keep other players safe. When these rules change, the game may ask you to accept the current version before using custom online names. These rules do not limit any rights you have under applicable law.</p>
 `);
 
 const deletion = page('Delete online account', `
@@ -197,6 +229,7 @@ footer { color: #b7c8c9; border-top: 1px solid #32403f; padding: 1rem 0 1.5rem; 
 
 const resources = new Map([
   [PRIVACY_PATH, { body: privacy, type: 'text/html' }],
+  [TERMS_PATH, { body: terms, type: 'text/html' }],
   [DELETE_PATH, { body: deletion, type: 'text/html' }],
   ['/almost-c/delete-account.js', { body: deletionScript, type: 'text/javascript' }],
   ['/almost-c/policy.css', { body: stylesheet, type: 'text/css' }],

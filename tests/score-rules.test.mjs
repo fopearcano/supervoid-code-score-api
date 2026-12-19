@@ -11,6 +11,7 @@ function fixture(t) {
   t.after(() => sqlite.close());
   sqlite.exec(migration('0001_score_schema.sql'));
   sqlite.exec(migration('0002_almost_c.sql'));
+  sqlite.exec(migration('0007_player_moderation.sql'));
   const env = {
     DB: {
       prepare(sql) {

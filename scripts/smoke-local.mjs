@@ -257,6 +257,45 @@ try {
   assert.deepEqual(retained.map(row => row.player_id), [beta.player.id]);
   assert.equal((await request('/v1/me', { token: beta.player_token })).player.id, beta.player.id);
   console.log('Local account erasure passed D1, active race closure, other account preservation and idempotent retry checks.');
+
+  // Blocking is directional for the account API, but room admission must be
+  // bidirectional. Keep an unrelated third racer in the original lobby after
+  // the blocker leaves, and make both players' new reservations safe.
+  const moderateAccounts = [];
+  for (const display_name of ['Block One', 'Block Two', 'Block Three', 'Block Four']) {
+    moderateAccounts.push(await request('/v1/players', {
+      body: { display_name, terms_version: '2026-12-19' }, expect: 201,
+    }));
+  }
+  const [blocker, target, neutral, newcomer] = moderateAccounts;
+  const middle = { difficulty: 'medium', color: 'green' };
+  const moderateInvites = [];
+  for (const account of [blocker, target, neutral]) moderateInvites.push(await raceTicket(account, middle));
+  assert.equal(new Set(moderateInvites.map(invite => invite.room)).size, 1);
+  const sharedRoom = moderateInvites[0].room;
+  const [blockingPeer, targetPeer, neutralPeer] = moderateInvites.map(connectRace);
+  await Promise.all([blockingPeer, targetPeer, neutralPeer].map(peer => nextMessage(peer,
+    message => message.type === 'lobby' && message.players.length === 3)));
+  await request('/v1/me/blocks', { token: blocker.player_token,
+    body: { player_id: target.player.id, blocked: true } });
+  await Promise.all([targetPeer, neutralPeer].map(peer => nextMessage(peer,
+    message => message.type === 'leave' && message.id === blocker.player.id)));
+  for (let tries = 0; blockingPeer.socket.readyState < WebSocket.CLOSING && !blockingPeer.closed && tries < 40; tries++) await sleep(50);
+  // Closing may wait for the remote transport handshake; the leave event and
+  // ticket revocation independently prove the room membership was removed.
+  assert.ok(blockingPeer.closed || blockingPeer.socket.readyState >= WebSocket.CLOSING,
+    `blocking player left their existing room (state ${blockingPeer.socket.readyState})`);
+  assert.ok(!targetPeer.closed && !neutralPeer.closed, 'unrelated room members remained connected');
+  assert.equal(await upgradeStatus(moderateInvites[0], 'null'), 401, 'old blocked room ticket was revoked');
+
+  const separate = await raceTicket(blocker, middle);
+  assert.notEqual(separate.room, sharedRoom, 'blocker cannot rejoin a room with the target');
+  const easyBlocker = await raceTicket(blocker, options);
+  const easyTarget = await raceTicket(target, options);
+  assert.notEqual(easyBlocker.room, easyTarget.room, 'target cannot join a room containing their blocker');
+  const newcomerInvite = await raceTicket(newcomer, options);
+  assert.equal(newcomerInvite.room, easyBlocker.room, 'unblocked newcomer can still join the original open room');
+  console.log('Local player blocking passed active room separation, unrelated-peer retention, both admission directions, and revoked ticket checks.');
 } catch (error) {
   if (workerLog) console.error(workerLog);
   throw error;

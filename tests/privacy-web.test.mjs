@@ -11,6 +11,7 @@ const requestPage = (path, method = 'GET') => privacyPage(new Request(origin + p
 test('public policy and deletion pages load without credentials and use same-origin resources', async () => {
   for (const [path, contentType] of [
     ['/almost-c/privacy', 'text/html'],
+    ['/almost-c/terms', 'text/html'],
     ['/almost-c/delete-account', 'text/html'],
     ['/almost-c/policy.css', 'text/css'],
     ['/almost-c/delete-account.js', 'text/javascript'],
@@ -36,6 +37,14 @@ test('public policy and deletion pages load without credentials and use same-ori
   assert.match(policy, /Cloudflare/);
   assert.match(policy, /Supabase/);
   assert.match(policy, /href="\/almost-c\/delete-account"/);
+  assert.match(policy, /href="\/almost-c\/terms"/);
+  assert.match(policy, /report category and its review status/);
+  const terms = await requestPage('/almost-c/terms').text();
+  assert.match(terms, /ALMOST-C terms of use and online conduct/);
+  assert.match(terms, /Version 2026-12-19/);
+  assert.match(terms, /Prohibited content and conduct/);
+  assert.match(terms, /Reporting, blocking and moderation/);
+  assert.match(terms, /href="\/almost-c\/privacy"/);
   const deletion = await requestPage('/almost-c/delete-account').text();
   assert.match(deletion, /method="post"/);
   assert.match(deletion, /type="password"/);

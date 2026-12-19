@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chooseColor, COLORS, parseRaceMessage, RACE_PATH } from '../src/multiplayer.mjs';
+import { chooseColor, COLORS, parseRaceMessage, publicPlayer, RACE_PATH } from '../src/multiplayer.mjs';
+import { TERMS_VERSION, visiblePlayerName } from '../src/moderation.mjs';
 
 const sample = { type: 'state', level: 8, lap: 2, course: 15.6, x: -0.5, pace: 2.3, route: 'wide', status: 'running' };
 const message = overrides => parseRaceMessage(JSON.stringify({ ...sample, ...overrides }));
@@ -28,4 +29,12 @@ test('the PartySocket route only exposes named race shards', () => {
   assert.ok(RACE_PATH.test('/parties/race-relay/easy-01234567-89ab-cdef-0123-456789abcdef'));
   assert.ok(!RACE_PATH.test('/parties/race-relay/queue-easy'));
   assert.ok(!RACE_PATH.test('/parties/race-relay/easy-01234567-89ab-cdef-0123-456789abcdef/state'));
+});
+
+test('pre-moderation room snapshots do not expose an unchecked player name', () => {
+  const id = '01234567-89ab-4def-8123-456789abcdef';
+  const player = { id, name: 'Unchecked legacy name', color: 'green' };
+  assert.deepEqual(publicPlayer(player), { id, name: visiblePlayerName({ id }), color: 'green' });
+  assert.deepEqual(publicPlayer({ ...player, name: 'Approved Racer', nameModerationVersion: TERMS_VERSION }),
+    { id, name: 'Approved Racer', color: 'green' });
 });
