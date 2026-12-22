@@ -1,11 +1,12 @@
 import { HttpError, requestJson } from './http.mjs';
 import { TERMS_VERSION, visiblePlayerName } from './moderation.mjs';
+import { DISTANCE_RULES } from './distance-race.mjs';
 
 export const COLORS = Object.freeze(['green', 'fuchsia', 'cyan', 'amber', 'white']);
 const DIFFICULTIES = new Set(['easy', 'medium', 'hard']);
 const STATUSES = new Set(['running', 'paused', 'finished']);
 const ROUTES = new Set([null, 'wide', 'fast']);
-const ROOM = '(easy|medium|hard)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
+const ROOM = '(easy|medium|hard)(?:-distance)?-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
 export const RACE_PATH = new RegExp('^/parties/race-relay/' + ROOM + '$');
 export const RACE_ROOM = new RegExp('^' + ROOM + '$');
 export const TICKET = /^race_[a-f0-9]{64}$/;
@@ -13,15 +14,15 @@ export const MAX_PLAYERS = 5;
 export const TICKET_MS = 90_000;
 
 export async function issueMultiplayerTicket(request, env, player) {
-  const { difficulty, color } = await requestJson(request);
-  if (!DIFFICULTIES.has(difficulty) || !COLORS.includes(color)) {
+  const { difficulty, color, rules } = await requestJson(request);
+  if (!DIFFICULTIES.has(difficulty) || !COLORS.includes(color) || (rules !== undefined && rules !== DISTANCE_RULES)) {
     throw new HttpError(400, 'invalid_multiplayer_options', 'Choose a supported difficulty and color.');
   }
   if (!env.RaceRelay) throw new HttpError(503, 'unavailable', 'Multiplayer is temporarily unavailable.');
   const queue = env.RaceRelay.getByName('queue-' + difficulty);
-  const result = await queue.reserveRoom(difficulty, { id: player.id, name: player.display_name }, color);
+  const result = await queue.reserveRoom(difficulty, { id: player.id, name: player.display_name }, color, rules ?? null);
   if (!result) throw new HttpError(503, 'matchmaking_busy', 'Multiplayer is busy. Try again shortly.', { 'Retry-After': '1' });
-  return result;
+  return rules === DISTANCE_RULES ? { ...result, rules } : result;
 }
 
 export function publicPlayer({ id, name, color, nameModerationVersion }) {

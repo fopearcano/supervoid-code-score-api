@@ -2,6 +2,7 @@ import { Server } from 'partyserver';
 import { hex, sha256 } from './http.mjs';
 import { chooseColor, MAX_PLAYERS, parseRaceMessage, publicPlayer, RACE_ROOM, TICKET, TICKET_MS } from './multiplayer.mjs';
 import { moderationProjection, TERMS_VERSION, visiblePlayerName } from './moderation.mjs';
+import { DISTANCE_RULES, distancePacket, rankDistances } from './distance-race.mjs';
 
 const ROOM_STATE = 'race';
 const OPEN_ROOM = 'open-room';
@@ -25,6 +26,7 @@ function emptyRace(now) {
 }
 
 const connected = state => state.members.filter(member => member.connectionId);
+const usesDistance = room => room.includes('-distance-');
 const sessionKey = id => SESSION_PREFIX + id;
 const membershipPrefix = id => MEMBERSHIP_PREFIX + id + ':';
 const openRoomKey = room => OPEN_ROOM_PREFIX + room;
@@ -49,11 +51,13 @@ export class RaceRelay extends Server {
   static options = { hibernate: true };
   #lastRelayAt = new Map();
   #lastState = new Map();
+  #lastBoardTick = -1;
+  #distanceSamples = new Map();
   #queueOperations = new Map();
 
-  async reserveRoom(difficulty, player, color) {
+  async reserveRoom(difficulty, player, color, rules = null) {
     if (this.ctx.id.name !== 'queue-' + difficulty) return null;
-    return this.#withQueuePlayer(player.id, () => this.#reserveRoom(difficulty, player, color));
+    return this.#withQueuePlayer(player.id, () => this.#reserveRoom(difficulty, player, color, rules === DISTANCE_RULES));
   }
 
   #withQueuePlayer(playerId, operation) {
@@ -67,7 +71,7 @@ export class RaceRelay extends Server {
     });
   }
 
-  async #reserveRoom(difficulty, player, color) {
+  async #reserveRoom(difficulty, player, color, distance) {
     const active = await this.env.DB.prepare('SELECT id FROM players p WHERE p.id = ? AND p.disabled = 0 ' +
       'AND NOT EXISTS (SELECT 1 FROM moderation_session_cleanup c WHERE c.player_id = p.id)')
       .bind(player.id).first();
@@ -80,7 +84,7 @@ export class RaceRelay extends Server {
       // can move on while finished standings remain visible to other racers.
       // Legacy directory entries are also indexed the next time they are used.
       await this.#rememberRoom(player.id, previous.room);
-      if (previous.expiresAt > Date.now()) {
+      if (previous.expiresAt > Date.now() && usesDistance(previous.room) === distance) {
         const existing = await this.env.RaceRelay.getByName(previous.room).reservePlayer(player, color, true);
         if (existing?.ticket) {
           kv.put(key, { room: previous.room, expiresAt: Date.now() + DIRECTORY_SESSION_MS });
@@ -94,9 +98,10 @@ export class RaceRelay extends Server {
     for (let attempt = 0; attempt < ROOM_ATTEMPTS; attempt++) {
       // Do not discard a compatible open lobby for everyone else simply
       // because this player has a block relationship with one of its members.
-      let room = attempt === ROOM_ATTEMPTS - 1 ? null : this.#openRooms(Date.now()).find(name => !tried.has(name));
+      let room = attempt === ROOM_ATTEMPTS - 1 ? null : this.#openRooms(Date.now())
+        .find(name => usesDistance(name) === distance && !tried.has(name));
       if (!room) {
-        room = `${difficulty}-${crypto.randomUUID()}`;
+        room = `${difficulty}${distance ? '-distance' : ''}-${crypto.randomUUID()}`;
         kv.put(openRoomKey(room), Date.now() + LOBBY_IDLE_MS);
       }
       tried.add(room);
@@ -157,6 +162,7 @@ export class RaceRelay extends Server {
     const state = this.#read();
     const member = state?.members.find(candidate => candidate.id === playerId);
     this.#lastState.delete(playerId);
+    for (const sample of this.#distanceSamples.values()) sample.delete(playerId);
     if (!member) return;
     const now = Date.now();
     state.members = state.members.filter(candidate => candidate.id !== playerId);
@@ -311,12 +317,26 @@ export class RaceRelay extends Server {
     const state = this.#read();
     const member = state?.members.find(candidate => candidate.id === playerId && candidate.connectionId === connection.id);
     if (!member || state.startAt === null || state.startAt > now || state.endedAt !== null || member.finishedAt !== null) return;
-    const { type, ...position } = message;
+    const distance = usesDistance(this.ctx.id.name);
+    let update = message;
+    if (distance) {
+      // parseRaceMessage already checked the size, JSON and ordinary fields.
+      // Validate the clock and distance only in opt-in rooms.
+      const previous = this.#lastState.get(playerId) ?? member.lastSample;
+      update = distancePacket(JSON.parse(raw), previous, now - state.startAt);
+      if (!update) {
+        this.#send(connection, { type: 'error', message: 'Invalid race clock or distance.' });
+        return;
+      }
+    }
+    const { type, ...position } = update;
     const player = { ...publicPlayer(member), ...position };
     this.#lastState.set(playerId, player);
     this.#sendOthers(connection, { type, player });
+    if (distance) this.#recordDistance(state, player);
     if (finishing) {
       member.finishedAt = now;
+      if (distance) member.distance = player.distance;
       this.#finishIfDone(state, now);
       await this.#save(state, now);
       const current = this.#read();
@@ -334,6 +354,10 @@ export class RaceRelay extends Server {
     member.connectionId = null;
     member.disconnectedAt = now;
     member.reservedUntil = now + RESERVATION_MS;
+    const last = this.#lastState.get(member.id);
+    if (last && usesDistance(this.ctx.id.name)) {
+      member.lastSample = { distance: last.distance, sampleTick: last.sampleTick };
+    }
     this.#lastState.delete(member.id);
     this.#updateCountdown(state, now);
     this.#finishIfDone(state, now);
@@ -453,7 +477,41 @@ export class RaceRelay extends Server {
     await this.#save({ ...emptyRace(now), endedAt: now }, now);
   }
 
+  #rules() {
+    return usesDistance(this.ctx.id.name) ? { rules: DISTANCE_RULES } : {};
+  }
+
+  #recordDistance(state, player) {
+    const tick = player.sampleTick;
+    if (tick <= this.#lastBoardTick) return;
+    const frame = this.#distanceSamples.get(tick) ?? new Map();
+    frame.set(player.id, player.distance);
+    this.#distanceSamples.set(tick, frame);
+    for (const old of this.#distanceSamples.keys()) {
+      if (old < tick - 120) this.#distanceSamples.delete(old);
+    }
+    // Compare the entire room at one checkpoint. A late state never
+    // replaces the order announced for an earlier checkpoint.
+    const entries = [];
+    for (const member of connected(state)) {
+      const last = this.#lastState.get(member.id) ?? member.lastSample;
+      const distance = frame.get(member.id);
+      if (distance !== undefined) entries.push({ id: member.id, distance });
+      else if (tick - (last?.sampleTick ?? 0) > 120) {
+        // A sleeping client may keep its socket open. Freeze its position
+        // until it returns, without holding up all the other racers.
+        entries.push({ id: member.id, distance: last?.distance ?? 0 });
+      } else return;
+    }
+    this.#lastBoardTick = tick;
+    this.#sendToRace(state, { type: 'distance-board', tick, standings: rankDistances(entries) });
+  }
+
   #standings(state) {
+    if (usesDistance(this.ctx.id.name)) {
+      return rankDistances(state.members.filter(member => member.finishedAt !== null)
+        .map(member => ({ ...publicPlayer(member), distance: member.distance, finishedAt: member.finishedAt })));
+    }
     return state.members.filter(member => member.finishedAt !== null)
       .sort((a, b) => a.finishedAt - b.finishedAt || a.id.localeCompare(b.id))
       .map((member, index) => ({ ...publicPlayer(member), place: index + 1, finishedAt: member.finishedAt }));
@@ -478,13 +536,13 @@ export class RaceRelay extends Server {
     const players = connected(state).map(publicPlayer);
     for (const connection of this.getConnections()) {
       const selfId = connection.state?.playerId;
-      if (selfId) this.#send(connection, { type: 'lobby', players, selfId, countdownAt: state.countdownAt, now });
+      if (selfId) this.#send(connection, { type: 'lobby', ...this.#rules(), players, selfId, countdownAt: state.countdownAt, now });
     }
   }
 
   #sendStart(connection, state, now) {
     const selfId = connection.state?.playerId;
-    if (selfId) this.#send(connection, { type: 'start', seed: state.seed, startAt: state.startAt,
+    if (selfId) this.#send(connection, { type: 'start', ...this.#rules(), seed: state.seed, startAt: state.startAt,
       players: state.members.map(publicPlayer), selfId, now });
   }
 }

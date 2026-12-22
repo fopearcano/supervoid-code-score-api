@@ -26,6 +26,8 @@ test('each open room can give five racers a different color', () => {
 });
 
 test('the PartySocket route only exposes named race shards', () => {
+  assert.ok(RACE_PATH.test('/parties/race-relay/easy-distance-01234567-89ab-cdef-0123-456789abcdef'));
+  assert.ok(!RACE_PATH.test('/parties/race-relay/easy-wrong-01234567-89ab-cdef-0123-456789abcdef'));
   assert.ok(RACE_PATH.test('/parties/race-relay/easy-01234567-89ab-cdef-0123-456789abcdef'));
   assert.ok(!RACE_PATH.test('/parties/race-relay/queue-easy'));
   assert.ok(!RACE_PATH.test('/parties/race-relay/easy-01234567-89ab-cdef-0123-456789abcdef/state'));

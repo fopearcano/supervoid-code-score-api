@@ -112,6 +112,22 @@ After `startAt`, send a `state` message with `level` (1–10), `lap` (1–64), `
 
 The lobby closes after two minutes if it cannot start. During a race, a racer who reconnects within 45 seconds keeps the same room and color. Request a fresh authenticated multiplayer ticket if the first credential expired. The server sends the same `start` data on reconnection. New entrants receive a different room once a match is locked. Live positions and finish order stay in multiplayer rooms. Submit ranked scores through `/v1/runs` as before.
 
+### Shared clock and distance standings
+
+Include `"rules":"distance-v1"` in the multiplayer ticket request for a timed distance race. Tickets, lobby and start messages echo this version. Rooms use `<difficulty>-distance-<uuid>`. Older clients omit the field and retain the original rooms, messages and receipt-based finish order. Both room types use the same account deletion, blocking and moderation controls.
+
+Use the common `startAt` from the relay. The ten levels last 160, 168, 165, 174, 170, 178, 173, 180, 176 and 180 seconds. Each level begins automatically, including during a pause, lock or beam loss. A client can estimate its offset before the start with ping/pong round trips. The finish is tick 103440 at 60 ticks per second.
+
+Distance rooms extend ordinary state messages with these fields.
+
+| Field | Meaning |
+|---|---|
+| `stageTicks` | Elapsed ticks in the current level. At each boundary report tick zero of the next level. The final state is Level 10, tick 10800, status `finished`. |
+| `trackSide` | 0 for floor, 1 for ceiling. Send the actual lateral coordinate in `x` from −2.5 through 2.5, and actual `pace` from 0 through 4.5. |
+| `distance` | Cumulative distance driven since race start, sampled at the last whole multiple of 30 global ticks and rounded to three decimal places. Hold the value until the next sample. Rejoining, waiting or changing levels adds no distance. |
+
+The relay checks timing, distance bounds, monotonicity and the maximum gain between samples. These checks constrain client-reported movement. They do not simulate the racing physics. Every connected player receives the same `distance-board` with a global `tick` and `standings` entries containing `id`, `place` and `distance`. Keep the previous complete board while waiting for a delayed sample. A silent player can be held at the last distance while the others continue. The final `standings` entries include total `distance`, ordered from highest to lowest with ties broken by ascending player ID. Receipt timestamps are informational.
+
 ## Rejections
 
 Errors use `{"error":{"code":"invalid_score","message":"This result is outside the scoring rules for the board."}}`.

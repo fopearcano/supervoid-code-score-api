@@ -232,6 +232,18 @@ test('multiplayer tickets reuse authenticated player identity and browser origin
   assert.equal(issued.headers.get('access-control-allow-origin'), requestOrigin);
   assert.equal(issued.headers.get('cache-control'), 'no-store');
   assert.deepEqual(issued.json, { ticket, room });
+  assert.equal((await send(path, { ...options, body: { ...body, rules: 'distance-v2' } })).status, 400);
+  const distanceRoom = room.replace('hard-', 'hard-distance-');
+  env.RaceRelay.getByName = queue => {
+    assert.equal(queue, 'queue-hard');
+    return { reserveRoom(difficulty, racer, color, rules) {
+      assert.equal(rules, 'distance-v1');
+      assert.equal(racer.id, account.player.id);
+      return { ticket, room: distanceRoom };
+    } };
+  };
+  const v2 = await send(path, { ...options, body: { ...body, rules: 'distance-v1' } });
+  assert.deepEqual(v2.json, { ticket, room: distanceRoom, rules: 'distance-v1' });
   sqlite.prepare('UPDATE players SET disabled = 1 WHERE id = ?').run(account.player.id);
   assert.equal((await send(path, options)).status, 401);
 });

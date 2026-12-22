@@ -296,6 +296,85 @@ try {
   const newcomerInvite = await raceTicket(newcomer, options);
   assert.equal(newcomerInvite.room, easyBlocker.room, 'unblocked newcomer can still join the original open room');
   console.log('Local player blocking passed active room separation, unrelated-peer retention, both admission directions, and revoked ticket checks.');
+
+  // Keep the legacy Easy lobby open while the same difficulty starts a distance race.
+  const distanceOptions = { ...options, rules: 'distance-v1' };
+  const distanceAccounts = [];
+  for (const display_name of ['Circuit North', 'Circuit South']) {
+    distanceAccounts.push(await request('/v1/players', {
+      body: { display_name, terms_version: '2026-12-19' }, expect: 201,
+    }));
+  }
+  const [north, south] = distanceAccounts;
+  const legacyInvite = await raceTicket(north);
+  const northInvite = await raceTicket(north, distanceOptions);
+  const southInvite = await raceTicket(south, distanceOptions);
+  for (const invite of [northInvite, southInvite]) {
+    assert.equal(invite.rules, distanceOptions.rules);
+    assert.match(invite.ticket, /^race_[a-f0-9]{64}$/);
+    assert.match(invite.room, /^easy-distance-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+    assert.notEqual(invite.room, legacyInvite.room);
+  }
+  assert.equal(northInvite.room, southInvite.room);
+  const distancePeers = [northInvite, southInvite].map(connectRace);
+  const distanceStarts = await Promise.all(distancePeers.map(peer => nextMessage(peer, m => m.type === 'start')));
+  const { startAt } = distanceStarts[0];
+  for (const [i, start] of distanceStarts.entries()) {
+    assert.equal(start.selfId, distanceAccounts[i].player.id);
+    assert.equal(start.rules, distanceOptions.rules);
+    assert.equal(start.startAt, startAt);
+    assert.equal(start.seed, distanceStarts[0].seed);
+    assert.deepEqual(start.players.map(p => p.id).sort(), [north.player.id, south.player.id].sort());
+  }
+
+  const [northPeer, southPeer] = distancePeers;
+  const sample = { type: 'state', level: 1, lap: 1, course: 0.5, x: 0, pace: 1, route: null,
+    protected: false, status: 'running', stageTicks: 30, trackSide: 0, distance: 0.5 };
+  async function checkBoard(tick, expected) {
+    for (const peer of distancePeers) {
+      const board = await nextMessage(peer, m => m.type === 'distance-board' && m.tick === tick);
+      assert.deepEqual(board.standings.map(({ id, place, distance }) => [id, place, distance]), expected);
+    }
+  }
+  await sleep(Math.max(0, startAt + 530 - Date.now()));
+  northPeer.socket.send(JSON.stringify(sample));
+  const sentNorth = await nextMessage(southPeer, m => m.type === 'state');
+  assert.equal(sentNorth.player.id, north.player.id);
+  assert.equal(sentNorth.player.stageTicks, 30);
+  assert.equal(sentNorth.player.trackSide, 0);
+  assert.equal(sentNorth.player.distance, 0.5);
+  assert.ok(distancePeers.every(peer => !peer.messages.some(m => m.type === 'distance-board' && m.tick === 30)),
+    'one racer cannot publish a complete distance board');
+  southPeer.socket.send(JSON.stringify({ ...sample, stageTicks: 33, trackSide: 1, course: 0.825, pace: 1.5, distance: 0.75 }));
+  const sentSouth = await nextMessage(northPeer, m => m.type === 'state');
+  assert.equal(sentSouth.player.id, south.player.id);
+  assert.equal(sentSouth.player.stageTicks, 33);
+  assert.equal(sentSouth.player.trackSide, 1);
+  assert.equal(sentSouth.player.distance, 0.75);
+  await checkBoard(30, [[south.player.id, 1, 0.75], [north.player.id, 2, 0.5]]);
+
+  // An early finish must be rejected without eliminating the sender or ending the race.
+  assert.ok(!northPeer.messages.some(m => m.type === 'error'));
+  await sleep(150);
+  northPeer.socket.send(JSON.stringify({ ...sample, level: 10, stageTicks: 10800, status: 'finished' }));
+  await nextMessage(northPeer, m => m.type === 'error');
+  await sleep(Math.max(150, startAt + 1030 - Date.now()));
+  // A rejoin can move South farther along the tunnel without earning that distance.
+  southPeer.socket.send(JSON.stringify({ ...sample, stageTicks: 60, trackSide: 1, course: 2, distance: 1.25 }));
+  northPeer.socket.send(JSON.stringify({ ...sample, stageTicks: 60, course: 1.5, pace: 2, distance: 1.5 }));
+  await checkBoard(60, [[north.player.id, 1, 1.5], [south.player.id, 2, 1.25]]);
+  for (const peer of distancePeers) {
+    assert.ok(!peer.messages.some(m => m.type === 'standings' && m.standings.length > 0));
+  }
+
+  for (const account of distanceAccounts) {
+    const result = await request('/v1/me/delete', { body: { confirm: 'DELETE' }, token: account.player_token });
+    assert.equal(result.deleted, true);
+    if (account === north) await nextMessage(southPeer, m => m.type === 'leave' && m.id === north.player.id);
+  }
+  assert.equal(await upgradeStatus(legacyInvite, 'null'), 401);
+  assert.equal(await upgradeStatus(northInvite, 'null'), 401);
+  console.log('Local distance race passed queue isolation, synchronized boards, early finish rejection and account erasure.');
 } catch (error) {
   if (workerLog) console.error(workerLog);
   throw error;
